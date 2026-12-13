@@ -1,7 +1,11 @@
 # Changelog
 All notable changes to this project will be documented in this file.
 
-## Unreleased
+## 3.0.0
+**Breaking:** requires Flutter 3.41+ and Dart 3.11+, iOS 13+, and iOS apps must use the UIScene
+lifecycle and link the plugin into their Share Extension (see the README, iOS steps 3 and 8). Also
+includes the 2.1.0 changes, which were never published to pub.dev.
+
 * **iOS:** the Share Extension shows a "Preparing…" overlay with a progress bar while it copies large
   files (a long video can take several seconds). It appears only if preparing takes longer than 0.4 s,
   so quick shares do not flash it, and it never touches the copy itself. Turn it off or localize it by
@@ -84,8 +88,7 @@ All notable changes to this project will be documented in this file.
   `scene(_:continue:)`. Fixes shared URLs not being received once the host
   app adopts UISceneDelegate. Closes #6, #74.
 * Bumped minimum Flutter to 3.38.0 and Dart SDK to 3.10.0.
-* See README "UIScene lifecycle (Flutter 3.38+) — host app migration notes"
-  for required host-app changes (AppDelegate refactor + optional router filter).
+* See README iOS step 8 ("UIScene lifecycle") for the required host-app changes.
 
 ## 2.0.4
 * Fixed iOS issue #72

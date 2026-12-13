@@ -6,3 +6,10 @@
 .dart_tool/
 .packages
 build/
+
+# Not part of the package: IDE files and repository-only notes
+*.iml
+.idea/
+/publish.txt
+/synthesis_base.patch
+/bin/cache/

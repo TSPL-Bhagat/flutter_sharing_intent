@@ -12,16 +12,18 @@ A flutter plugin that allow flutter apps to receive photos, videos, text, urls o
 
 command:
 
-```dart
- $ flutter pub add flutter_sharing_intent
+```bash
+flutter pub add flutter_sharing_intent
 ```
 
 pubspec.yaml:
 
-```dart
+```yaml
 dependencies:
-flutter_sharing_intent: ^(latest)
+  flutter_sharing_intent: ^3.0.0
 ```
+
+Requires Flutter 3.41+ and Dart 3.11+; iOS 13+ (Xcode 27 needs an app deployment target of 15+).
 
 ## Quick start
 
