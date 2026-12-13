@@ -4,6 +4,7 @@ import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_sharing_intent/flutter_sharing_intent.dart';
 import 'package:flutter_sharing_intent/model/sharing_file.dart';
+import 'package:flutter_sharing_intent_example/shared_file_preview.dart';
 
 void main() {
   runApp(const MyApp());
@@ -28,9 +29,14 @@ class _MyAppState extends State<MyApp> {
   }
 
   void initSharingListener() {
-    // For sharing coming from outside the app while the app is in memory
-    _intentDataStreamSubscription = FlutterSharingIntent.instance
-        .getMediaStream()
+    // One stream for everything shared into the app: first the content that
+    // launched it (app was closed), then every later share (app in memory,
+    // foreground or background). Each share is delivered exactly once.
+    //
+    // The lower-level equivalent is getMediaStream() for sharing coming from
+    // outside the app while the app is in memory, plus getInitialSharing() for
+    // sharing coming from outside the app while the app is closed.
+    _intentDataStreamSubscription = FlutterSharingIntent.instance.sharedFiles
         .listen((List<SharedFile> value) {
       setState(() {
         list = value;
@@ -38,18 +44,8 @@ class _MyAppState extends State<MyApp> {
       _handleSharedFiles(value);
     }, onError: (err) {
       if (kDebugMode) {
-        print("Shared: getIntentDataStream error: $err");
+        print("Shared: sharedFiles error: $err");
       }
-    });
-
-    // For sharing coming from outside the app while the app is closed
-    FlutterSharingIntent.instance
-        .getInitialSharing()
-        .then((List<SharedFile> value) {
-      setState(() {
-        list = value;
-      });
-      _handleSharedFiles(value);
     });
   }
 
@@ -93,12 +89,16 @@ class _MyAppState extends State<MyApp> {
         appBar: AppBar(
           title: const Text('Plugin example app'),
         ),
-        body: Center(
-          child: Container(
-              margin: const EdgeInsets.symmetric(horizontal: 24),
-              child: SingleChildScrollView(
-                  child: Text('Sharing data: \n${list?.join("\n\n")}\n'))),
-        ),
+        body: (list == null || list!.isEmpty)
+            ? const Center(child: Text('Sharing data: nothing shared yet'))
+            : ListView(
+                padding: const EdgeInsets.fromLTRB(16, 8, 16, 96),
+                children: [
+                  Text('Sharing data (${list!.length})',
+                      style: Theme.of(context).textTheme.titleMedium),
+                  for (final file in list!) SharedFilePreview(file: file),
+                ],
+              ),
         floatingActionButton: FloatingActionButton.extended(
           onPressed: () {
             FlutterSharingIntent.instance.shareDebugLogs();

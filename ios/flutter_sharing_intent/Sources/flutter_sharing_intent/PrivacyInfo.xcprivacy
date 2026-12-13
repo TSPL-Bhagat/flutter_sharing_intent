@@ -30,15 +30,15 @@
                     <string>1C8F.1</string>
                 </array>
             </dict>
-<!--            <dict>-->
-<!--                <key>NSPrivacyAccessedAPIType</key>-->
-<!--                <string>NSPrivacyAccessedAPICategoryFileTimestamp</string>-->
-<!--                <key>NSPrivacyAccessedAPITypeReasons</key>-->
-<!--                <array>-->
-<!--                    <string>C617.1</string>-->
-<!--                    <string>0A2A.1</string>-->
-<!--                </array>-->
-<!--            </dict>-->
+            <!-- Stale-share cleanup reads modification dates of files inside the App Group container. -->
+            <dict>
+                <key>NSPrivacyAccessedAPIType</key>
+                <string>NSPrivacyAccessedAPICategoryFileTimestamp</string>
+                <key>NSPrivacyAccessedAPITypeReasons</key>
+                <array>
+                    <string>C617.1</string>
+                </array>
+            </dict>
 <!--            <dict>-->
 <!--                <key>NSPrivacyAccessedAPIType</key>-->
 <!--                <string>NSPrivacyAccessedAPICategorySystemBootTime</string>-->

@@ -1,190 +1,146 @@
 package com.techind.flutter_sharing_intent
 
-import android.content.ContentUris
+import android.content.ContentResolver
 import android.content.Context
-import android.database.Cursor
 import android.net.Uri
-import android.os.Build
-import android.os.Environment
-import android.provider.DocumentsContract
-import android.provider.MediaStore
+import android.provider.OpenableColumns
 import android.util.Log
 import android.webkit.MimeTypeMap
 import java.io.File
 import java.io.FileOutputStream
-import java.util.*
-import java.util.regex.Pattern
+import java.io.IOException
+import java.util.UUID
 
 /**
  **  Author - Bhagat Singh
  **  Contact - https://www.linkedin.com/in/bhagat-singh-79496a14b/
  **  Created On - 25/11/2022
- **  Purpose -  Created [MyFileDirectory] to get path of a file
+ **  Purpose -  Resolves a shared [Uri] to a local file path the Flutter side can read.
+ **
+ **  `content://` URIs are always copied into the app cache through the
+ **  [ContentResolver] using the permission grant the sender attached to the
+ **  intent. That needs no storage permission and works under scoped storage,
+ **  unlike reading the provider's `_data` column / raw paths.
+ **
+ **  Every copy goes into its own `cache/fsi/<uuid>/` folder, so two shared files
+ **  with the same display name can never overwrite each other. Folders older
+ **  than [MAX_AGE_MS] are removed by [cleanup].
  */
-
 object MyFileDirectory {
 
-    private val FILE_NAME = Pattern.compile("^[^/\\\\:*?\"<>|]+$")
+    private const val TAG = "FileDirectory"
+    private const val CACHE_DIR = "fsi"
+    private const val MAX_AGE_MS = 7L * 24 * 60 * 60 * 1000
+    private const val MAX_NAME_LENGTH = 150
+    // Path separators, characters Windows-style file systems reject, and all control characters.
+    private val UNSAFE_NAME_CHARS = Regex("[/\\\\:*?\"<>|\\u0000-\\u001F\\u007F]")
 
     /**
-     * Get a file path from a Uri. This will get the the path for Storage Access
-     * Framework Documents, as well as the _data field for the MediaStore and
-     * other file-based ContentProviders.
-     *
-     * @param context The context.
-     * @param uri The Uri to query.
-     * @author paulburke
+     * Returns a readable local path for [uri], or null when it cannot be resolved.
+     * May throw (e.g. [java.io.FileNotFoundException], [SecurityException]) when the
+     * source can't be read; callers are expected to handle that per item.
      */
-    fun getAbsolutePath(context: Context, uri: Uri): String? {
-
-        // DocumentProvider
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.KITKAT && DocumentsContract.isDocumentUri(context, uri)) {
-            // ExternalStorageProvider
-            if (isExternalStorageDocument(uri)) {
-                val docId = DocumentsContract.getDocumentId(uri)
-                val split = docId.split(":".toRegex()).dropLastWhile { it.isEmpty() }.toTypedArray()
-                val type = split[0]
-
-                if ("primary".equals(type, ignoreCase = true)) {
-                    @Suppress("DEPRECATION")
-                    val extDir = Environment.getExternalStorageDirectory()
-                    return extDir.toString() + "/" + split[1]
-                } else {
-                    return getDataColumn(context, uri, null, null)
-                }
-            } else if (isDownloadsDocument(uri)) {
-                return try {
-                    val id = DocumentsContract.getDocumentId(uri)
-                    val contentUri = ContentUris.withAppendedId(
-                        Uri.parse("content://downloads/public_downloads"), java.lang.Long.valueOf(id))
-
-                    getDataColumn(context, contentUri, null, null)
-                } catch (exception: Exception) {
-                    getDataColumn(context, uri, null, null)
-                }
-            } else if (isMediaDocument(uri)) {
-                val docId = DocumentsContract.getDocumentId(uri)
-                val split = docId.split(":".toRegex()).dropLastWhile { it.isEmpty() }.toTypedArray()
-                val type = split[0]
-
-                var contentUri: Uri? = null
-                when (type) {
-                    "image" -> contentUri = MediaStore.Images.Media.EXTERNAL_CONTENT_URI
-                    "video" -> contentUri = MediaStore.Video.Media.EXTERNAL_CONTENT_URI
-                    "audio" -> contentUri = MediaStore.Audio.Media.EXTERNAL_CONTENT_URI
-                }
-
-                if (contentUri == null) return null
-
-                val selection = "_id=?"
-                val selectionArgs = arrayOf(split[1])
-                return getDataColumn(context, contentUri, selection, selectionArgs)
-            }// MediaProvider
-            // DownloadsProvider
-        } else if ("content".equals(uri.scheme, ignoreCase = true)) {
-            return getDataColumn(context, uri, null, null)
+    fun getAbsolutePath(context: Context, uri: Uri): String? =
+        when (uri.scheme?.lowercase()) {
+            ContentResolver.SCHEME_CONTENT -> copyToCache(context, uri)
+            ContentResolver.SCHEME_FILE, null -> localFilePath(context, uri)
+            else -> null
         }
 
-        return uri.path
+    /**
+     * Creates (but does not write) a file named [name] inside a fresh, unique
+     * folder of the plugin cache.
+     */
+    fun newCacheFile(context: Context, name: String): File {
+        val dir = File(File(context.cacheDir, CACHE_DIR), UUID.randomUUID().toString())
+        dir.mkdirs()
+        return File(dir, name)
     }
 
-    /**
-     * Get the value of the data column for this Uri. This is useful for
-     * MediaStore Uris, and other file-based ContentProviders.
-     *
-     * @param context The context.
-     * @param uri The Uri to query.
-     * @param selection (Optional) Filter used in the query.
-     * @param selectionArgs (Optional) Selection arguments used in the query.
-     * @return The value of the _data column, which is typically a file path.
-     */
-    private fun getDataColumn(context: Context, uri: Uri, selection: String?,
-                              selectionArgs: Array<String>?): String? {
-
-        if (uri.authority != null) {
-            var cursor: Cursor? = null
-            val column = "_display_name"
-            val projection = arrayOf(column)
-            var targetFile: File? = null
-            try {
-                cursor = context.contentResolver.query(uri, projection, selection, selectionArgs, null)
-                if (cursor != null && cursor.moveToFirst()) {
-                    val columnIndex = cursor.getColumnIndexOrThrow(column)
-                    val fileName = cursor.getString(columnIndex)
-                    Log.i("FileDirectory", "File name: $fileName")
-                    // fileName can be null for MMS/messaging providers — fall through to
-                    // the MIME-type-based filename generated below when that happens.
-                    if (fileName != null) {
-                        val safeName = File(fileName).name
-                        if (safeName.isNotEmpty() && !safeName.startsWith("/")
-                                && !safeName.contains("..") && FILE_NAME.matcher(safeName).matches()) {
-                            targetFile = File(context.cacheDir, safeName)
-                        }
-                    }
-                }
-            } finally {
-                cursor?.close()
-            }
-
-            if (targetFile == null) {
-                val mimeType = context.contentResolver.getType(uri)
-                val prefix = with(mimeType ?: "") {
-                    when {
-                        startsWith("image") -> "IMG"
-                        startsWith("video") -> "VID"
-                        else -> "FILE"
-                    }
-                }
-                val type = MimeTypeMap.getSingleton().getExtensionFromMimeType(mimeType) ?: "bin"
-                targetFile = File(context.cacheDir, "${prefix}_${Date().time}.$type")
-            }
-
-            context.contentResolver.openInputStream(uri)?.use { input ->
-                FileOutputStream(targetFile).use { fileOut ->
-                    input.copyTo(fileOut)
-                }
-            }
-            return targetFile.path
+    /** Deletes copies older than [MAX_AGE_MS]. Safe to call from any thread. */
+    fun cleanup(context: Context) {
+        val root = File(context.cacheDir, CACHE_DIR)
+        val cutoff = System.currentTimeMillis() - MAX_AGE_MS
+        root.listFiles()?.forEach { entry ->
+            if (entry.lastModified() < cutoff) entry.deleteRecursively()
         }
+    }
 
-        var cursor: Cursor? = null
-        val column = "_data"
-        val projection = arrayOf(column)
+    // `file://` URIs are not copied. They are refused when they point inside this
+    // app's own private storage, so another app can't trick the host app into
+    // reading its databases / preferences through a crafted share.
+    private fun localFilePath(context: Context, uri: Uri): String? {
+        val path = uri.path ?: return null
+        val file = File(path)
+        return try {
+            val canonical = file.canonicalFile
+            val dataDir = File(context.applicationInfo.dataDir).canonicalFile
+            when {
+                canonical.path.startsWith(dataDir.path + File.separator) -> {
+                    Log.w(TAG, "Refusing file:// uri inside the app's private storage")
+                    null
+                }
+                !canonical.exists() -> null
+                else -> path
+            }
+        } catch (e: IOException) {
+            Log.w(TAG, "Could not resolve file uri: ${e.message}")
+            null
+        }
+    }
 
+    private fun copyToCache(context: Context, uri: Uri): String? {
+        val resolver = context.contentResolver
+        val name = sanitizeName(queryDisplayName(resolver, uri))
+            ?: fallbackName(resolver.getType(uri))
+        val target = newCacheFile(context, name)
         try {
-            cursor = context.contentResolver.query(uri, projection, selection, selectionArgs, null)
-            if (cursor != null && cursor.moveToFirst()) {
-                val columnIndex = cursor.getColumnIndexOrThrow(column)
-                return cursor.getString(columnIndex)
+            val input = resolver.openInputStream(uri) ?: run {
+                target.parentFile?.deleteRecursively()
+                return null
             }
-        } finally {
-            cursor?.close()
+            input.use { source ->
+                FileOutputStream(target).use { out -> source.copyTo(out) }
+            }
+        } catch (e: Exception) {
+            target.parentFile?.deleteRecursively()
+            throw e
         }
-        return null
+        return target.path
     }
 
+    // Some providers throw or return nothing for the display name (e.g. MMS);
+    // the caller then falls back to a generated name.
+    private fun queryDisplayName(resolver: ContentResolver, uri: Uri): String? =
+        try {
+            resolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)?.use { c ->
+                val index = c.getColumnIndex(OpenableColumns.DISPLAY_NAME)
+                if (index >= 0 && c.moveToFirst()) c.getString(index) else null
+            }
+        } catch (e: Exception) {
+            null
+        }
 
-    /**
-     * @param uri The Uri to check.
-     * @return Whether the Uri authority is ExternalStorageProvider.
-     */
-    private fun isExternalStorageDocument(uri: Uri): Boolean {
-        return "com.android.externalstorage.documents" == uri.authority
+    // The name comes from the sending app, so it is never trusted as a path: it is reduced to a
+    // plain file name, and the copy always lives in its own fresh random folder, so even a
+    // hostile name ("../../databases/x") cannot escape that folder or overwrite an existing file.
+    internal fun sanitizeName(raw: String?): String? {
+        val name = raw?.let { File(it).name }
+            ?.replace(UNSAFE_NAME_CHARS, "_")
+            ?.trim()
+            ?: return null
+        if (name.isEmpty() || name == "." || name == "..") return null
+        // Keep the tail so the extension survives on very long names.
+        return if (name.length > MAX_NAME_LENGTH) name.takeLast(MAX_NAME_LENGTH) else name
     }
 
-    /**
-     * @param uri The Uri to check.
-     * @return Whether the Uri authority is DownloadsProvider.
-     */
-    private fun isDownloadsDocument(uri: Uri): Boolean {
-        return "com.android.providers.downloads.documents" == uri.authority
-    }
-
-    /**
-     * @param uri The Uri to check.
-     * @return Whether the Uri authority is MediaProvider.
-     */
-    private fun isMediaDocument(uri: Uri): Boolean {
-        return "com.android.providers.media.documents" == uri.authority
+    private fun fallbackName(mimeType: String?): String {
+        val prefix = when {
+            mimeType?.startsWith("image") == true -> "IMG"
+            mimeType?.startsWith("video") == true -> "VID"
+            else -> "FILE"
+        }
+        val extension = mimeType?.let { MimeTypeMap.getSingleton().getExtensionFromMimeType(it) } ?: "bin"
+        return "${prefix}_${System.currentTimeMillis()}.$extension"
     }
 }

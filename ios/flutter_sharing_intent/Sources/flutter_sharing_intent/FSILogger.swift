@@ -14,10 +14,8 @@ public final class FSILogger {
     private let maxBytes = 512 * 1024 // truncate to keep the shared file group small
 
     private var logFileURL: URL? {
-        let groupId = (Bundle.main.object(forInfoDictionaryKey: kAppGroupIdKey) as? String)
-            ?? "group.\(Bundle.main.bundleIdentifier ?? "")"
         return FileManager.default
-            .containerURL(forSecurityApplicationGroupIdentifier: groupId)?
+            .containerURL(forSecurityApplicationGroupIdentifier: fsiAppGroupId())?
             .appendingPathComponent("fsi_debug.log")
     }
 

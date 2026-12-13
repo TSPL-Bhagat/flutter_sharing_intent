@@ -1,27 +1,37 @@
-// This is a basic Flutter widget test.
-//
-// To perform an interaction with a widget in your test, use the WidgetTester
-// utility in the flutter_test package. For example, you can send tap and scroll
-// gestures. You can also use WidgetTester to find child widgets in the widget
-// tree, read text, and verify that the values of widget properties are correct.
-
-import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
+import 'package:flutter_sharing_intent_example/main.dart';
 import 'package:flutter_test/flutter_test.dart';
 
-import 'package:flutter_sharing_intent_example/main.dart';
-
 void main() {
-  testWidgets('Verify Platform version', (WidgetTester tester) async {
-    // Build our app and trigger a frame.
-    await tester.pumpWidget(const MyApp());
+  TestWidgetsFlutterBinding.ensureInitialized();
 
-    // Verify that platform version is retrieved.
-    expect(
-      find.byWidgetPredicate(
-        (Widget widget) =>
-            widget is Text && widget.data!.startsWith('Running on:'),
-      ),
-      findsOneWidget,
+  const channel = MethodChannel('flutter_sharing_intent');
+  const eventChannel = EventChannel('flutter_sharing_intent/events-sharing');
+
+  setUp(() {
+    final messenger =
+        TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
+    // Nothing was shared: native returns null for the initial sharing.
+    messenger.setMockMethodCallHandler(channel, (call) async => null);
+    messenger.setMockStreamHandler(
+      eventChannel,
+      MockStreamHandler.inline(onListen: (_, __) {}),
     );
+  });
+
+  tearDown(() {
+    final messenger =
+        TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
+    messenger.setMockMethodCallHandler(channel, null);
+    messenger.setMockStreamHandler(eventChannel, null);
+  });
+
+  testWidgets('shows the sharing screen once nothing was shared',
+      (WidgetTester tester) async {
+    await tester.pumpWidget(const MyApp());
+    await tester.pumpAndSettle();
+
+    expect(find.textContaining('Sharing data'), findsOneWidget);
+    expect(find.text('Share Logs'), findsOneWidget);
   });
 }

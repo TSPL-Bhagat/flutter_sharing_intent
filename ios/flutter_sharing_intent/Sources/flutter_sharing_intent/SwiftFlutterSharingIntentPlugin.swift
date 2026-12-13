@@ -1,9 +1,7 @@
 import Flutter
-import Photos
 import UIKit
 
 public class SwiftFlutterSharingIntentPlugin: NSObject, FlutterStreamHandler, FlutterPlugin, FlutterSceneLifeCycleDelegate {
-    static let kMessagesChannel = "\(kAppChannel)/messages"
     static let kEventsChannelMedia = "\(kAppChannel)/events-sharing";
     
     private var initialSharing: [SharingFile]? = nil
@@ -29,22 +27,20 @@ public class SwiftFlutterSharingIntentPlugin: NSObject, FlutterStreamHandler, Fl
         registrar.addApplicationDelegate(instance)
         // addSceneDelegate is part of FlutterPluginRegistrar (requires Flutter >=3.3.0 with UIScene support on iOS 13+)
         registrar.addSceneDelegate(instance)
-        // registrar.addMethodCallDelegate(instance, channel: channel)
     }
 
-    //  public func handle(_ call: FlutterMethodCall, result: @escaping FlutterResult) {
-    //    result("iOS " + UIDevice.current.systemVersion)
-    //  }
-    
     public func handle(_ call: FlutterMethodCall, result: @escaping FlutterResult) {
         
         switch call.method {
         case "getInitialSharing":
             FSILogger.shared.log("getInitialSharing: returning \(self.initialSharing?.count ?? 0) item(s)", tag: "Plugin")
-            result(toJson(data: self.initialSharing));
+            let initial = self.initialSharing
+            result(toJson(data: initial));
             /// Clear cache data to send only once
             self.initialSharing = nil
-            self.latestSharing = nil
+            // The cached stream copy is the same data as the launch share, so drop it with
+            // it. Without launch data, keep it: a newer share must not be lost here.
+            if initial != nil { self.latestSharing = nil }
 
         case "reset":
             self.initialSharing = nil
@@ -211,6 +207,13 @@ public class SwiftFlutterSharingIntentPlugin: NSObject, FlutterStreamHandler, Fl
         return true
     }
 
+    // Scene counterpart of applicationDidBecomeActive: once a host app adopts
+    // UIScene, UIApplicationDelegate.applicationDidBecomeActive is no longer
+    // called, so the App Group fallback would never run on a warm resume.
+    public func sceneDidBecomeActive(_ scene: UIScene) {
+        _ = handleUrl(url: nil, setInitialData: false)
+    }
+
     public func scene(_ scene: UIScene, openURLContexts URLContexts: Set<UIOpenURLContext>) -> Bool {
         for urlContext in URLContexts {
             if hasSameSchemePrefix(url: urlContext.url) {
@@ -229,9 +232,7 @@ public class SwiftFlutterSharingIntentPlugin: NSObject, FlutterStreamHandler, Fl
 
     private func handleUrl(url: URL?, setInitialData: Bool) -> Bool {
            FSILogger.shared.log("handleUrl: url=\(url?.absoluteString ?? "nil") setInitialData=\(setInitialData)", tag: "Plugin")
-           let appGroupId = Bundle.main.object(forInfoDictionaryKey: kAppGroupIdKey) as? String
-           let defaultGroupId = "group.\(Bundle.main.bundleIdentifier!)"
-           let resolvedGroupId = appGroupId ?? defaultGroupId
+           let resolvedGroupId = fsiAppGroupId()
            let userDefaults = UserDefaults(suiteName: resolvedGroupId)
            FSILogger.shared.log("handleUrl: appGroupId=\(resolvedGroupId) ud=\(userDefaults != nil ? "ok" : "NIL")", tag: "Plugin")
 
@@ -258,7 +259,11 @@ public class SwiftFlutterSharingIntentPlugin: NSObject, FlutterStreamHandler, Fl
                if(setInitialData) {
                    initialSharing = latestSharing
                }
-               eventSinkMedia?(toJson(data: latestSharing))
+               if let sink = eventSinkMedia {
+                   sink(toJson(data: latestSharing))
+                   // Delivered; don't replay it if the Dart side re-subscribes later.
+                   latestSharing = nil
+               }
 
                // Clear the App Group entry now that it has been delivered, so an
                // unrelated future launch (e.g. applicationDidBecomeActive firing on
@@ -271,97 +276,17 @@ public class SwiftFlutterSharingIntentPlugin: NSObject, FlutterStreamHandler, Fl
            return true
        }
     
-//    private func handleUrl(url: URL?, setInitialData: Bool) -> Bool {
-//        if let url = url {
-//            let appGroupId = (Bundle.main.object(forInfoDictionaryKey: kAppGroupIdKey) as? String) ?? "group.\(Bundle.main.bundleIdentifier!)"
-//            let userDefaults = UserDefaults(suiteName: appGroupId)
-//            let message = userDefaults?.string(forKey: kUserDefaultsMessageKey)
-//            if let json = userDefaults?.object(forKey: kUserDefaultsKey) as? Data {
-//                print("SwiftFlutterSharingIntentPlugin : [handleUrl] \(json)")
-//            }
-//            if url.fragment == "media" {
-//                if let key = url.host?.components(separatedBy: "=").last,
-//                   let json = userDefaults?.object(forKey: key) as? Data {
-//                    let sharedArray = decode(data: json)
-//                    
-//                    let sharedMediaFiles: [SharingFile] = sharedArray.compactMap {
-//                        guard let value = getAbsolutePath(for: $0.value) else {
-//                            return nil
-//                        }
-//                        if ($0.type == .video && $0.thumbnail != nil) {
-//                            let thumbnail = getAbsolutePath(for: $0.thumbnail!)
-//                            return SharingFile.init(value: value, thumbnail: thumbnail, duration: $0.duration, type: $0.type)
-//                        } else if ($0.type == .video && $0.thumbnail == nil) {
-//                            return SharingFile.init(value: value, thumbnail: nil, duration: $0.duration, type: $0.type)
-//                        }
-//                        
-//                        return SharingFile.init(value: value, thumbnail: nil, duration: $0.duration, type: $0.type)
-//                    }
-//                    latestSharing = sharedMediaFiles
-//                    if(setInitialData) {
-//                        initialSharing = latestSharing
-//                    }
-//                    eventSinkMedia?(toJson(data: latestSharing))
-//                }
-//            } else if url.fragment == "file" {
-//                if let key = url.host?.components(separatedBy: "=").last,
-//                   let json = userDefaults?.object(forKey: key) as? Data {
-//                    let sharedArray = decode(data: json)
-//                    let sharedMediaFiles: [SharingFile] = sharedArray.compactMap{
-//                        guard getAbsolutePath(for: $0.value) != nil else {
-//                            return nil
-//                        }
-//                        return SharingFile.init(value: $0.value,
-//                                                thumbnail: nil, duration: nil,
-//                                                type: $0.type)
-//                    }
-//                    latestSharing = sharedMediaFiles
-//                    if(setInitialData) {
-//                        initialSharing = latestSharing
-//                    }
-//                    eventSinkMedia?(toJson(data: latestSharing))
-//                }
-//            } else if url.fragment == "url" {
-//                if let key = url.host?.components(separatedBy: "=").last,
-//                   let sharedArray = userDefaults?.object(forKey: key) as? [String] {
-//                    latestSharing = [SharingFile.init(value:  sharedArray.joined(separator: ","), thumbnail: nil, duration: nil, type:  SharingFileType.url)]
-//                    if(setInitialData) {
-//                        initialSharing = latestSharing
-//                    }
-//                    eventSinkMedia?(toJson(data: latestSharing))
-//                }
-//            } else if url.fragment == "text" {
-//                if let key = url.host?.components(separatedBy: "=").last,
-//                   let sharedArray = userDefaults?.object(forKey: key) as? [String] {
-//                    latestSharing = [SharingFile.init(value:  sharedArray.joined(separator: ","), thumbnail: nil, duration: nil, type: SharingFileType.text)]
-//                    if(setInitialData) {
-//                        initialSharing = latestSharing
-//                    }
-//                    eventSinkMedia?(toJson(data: latestSharing))
-//                }
-//            } else {
-//                latestSharing = [SharingFile.init(value: url.absoluteString, thumbnail: nil, duration: nil, type: SharingFileType.text)]
-//
-//                if(setInitialData) {
-//                    initialSharing = latestSharing
-//                }
-//                eventSinkMedia?(latestSharing)
-//            }
-//            return true
-//        }
-//        latestSharing = nil
-//        return false
-//    }
-    
-    
     public func onListen(withArguments arguments: Any?, eventSink events: @escaping FlutterEventSink) -> FlutterError? {
         guard let argument = arguments as? String else {
             return FlutterError.init(code: "INVALID_ARGUMENT", message: "Invalid argument passed", details: nil);
         }
         if (argument == "sharing" || argument == "text") {
             eventSinkMedia = events;
-            if let latestSharing = latestSharing {
-                eventSinkMedia?(toJson(data: latestSharing))
+            if let pending = latestSharing {
+                events(toJson(data: pending))
+                // Delivered; a later re-subscription must not replay it.
+                // (initialSharing is kept so getInitialSharing() still works.)
+                latestSharing = nil
             }
         } else {
             return FlutterError.init(code: "NO_SUCH_ARGUMENT", message: "No such argument\(String(describing: arguments))", details: nil);
@@ -378,44 +303,24 @@ public class SwiftFlutterSharingIntentPlugin: NSObject, FlutterStreamHandler, Fl
         return nil;
     }
     
+    // The Share Extension always copies shared files into the App Group and stores
+    // `URL.absoluteString`, which is percent-encoded ("My%20File.pdf"). Decode it
+    // through URL so the returned path really exists. Text / URL items never get here.
     private func getAbsolutePath(for identifier: String?) -> String? {
-        guard let identifier else {
-                  return nil
-              }
-        
-        if (identifier.starts(with: "file://") || identifier.starts(with: "/var/mobile/Media") || identifier.starts(with: "/private/var/mobile")) {
-            return identifier.replacingOccurrences(of: "file://", with: "")
+        guard let identifier = identifier else { return nil }
+        if identifier.hasPrefix("file://") {
+            if let path = URL(string: identifier)?.path, !path.isEmpty { return path }
+            let stripped = identifier.replacingOccurrences(of: "file://", with: "")
+            return stripped.removingPercentEncoding ?? stripped
         }
-        guard let phAsset = PHAsset.fetchAssets(
-                 withLocalIdentifiers: [identifier],
-                 options: .none).firstObject else {
-                 return nil
-             }
-        
-        let (url, _) = getFullSizeImageURLAndOrientation(for: phAsset)
-        return url
+        return identifier.hasPrefix("/") ? identifier : nil
     }
-    
-    private func getFullSizeImageURLAndOrientation(for asset: PHAsset)-> (String?, Int) {
-        var url: String? = nil
-        var orientation: Int = 0
-        let semaphore = DispatchSemaphore(value: 0)
-        let options2 = PHContentEditingInputRequestOptions()
-        options2.isNetworkAccessAllowed = true
-        asset.requestContentEditingInput(with: options2){(input, info) in
-            orientation = Int(input?.fullSizeImageOrientation ?? 0)
-            url = input?.fullSizeImageURL?.path
-            semaphore.signal()
-        }
-        semaphore.wait()
-        return (url, orientation)
-    }
-    
+
     private func decode(data: Data) -> [SharingFile] {
         do {
-            let encodedData = try JSONDecoder().decode([SharingFile].self, from: data)
-            return encodedData
+            return try JSONDecoder().decode([SharingFile].self, from: data)
         } catch {
+            FSILogger.shared.log("decode: failed to decode shared payload: \(error)", tag: "Plugin")
             return []
         }
     }
@@ -424,13 +329,13 @@ public class SwiftFlutterSharingIntentPlugin: NSObject, FlutterStreamHandler, Fl
         if data == nil {
             return nil
         }
-        do {
-            let encodedData = try JSONEncoder().encode(data)
-            let json = String(data: encodedData, encoding: .utf8)!
-            return json
-        } catch {
-            fatalError(error.localizedDescription)
+        // Never trap on an encoding problem: a bad payload must not crash the host app.
+        guard let encodedData = try? JSONEncoder().encode(data),
+              let json = String(data: encodedData, encoding: .utf8) else {
+            FSILogger.shared.log("toJson: failed to encode \(data?.count ?? 0) item(s)", tag: "Plugin")
+            return nil
         }
+        return json
     }
 }
 

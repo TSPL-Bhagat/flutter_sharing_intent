@@ -15,7 +15,7 @@ Pod::Spec.new do |s|
   s.source           = { :path => '.' }
   s.source_files = 'flutter_sharing_intent/Sources/flutter_sharing_intent/**/*.swift'
   s.dependency 'Flutter'
-  s.ios.deployment_target = '12.0'
+  s.ios.deployment_target = '13.0'
 
   # Xcode 16 explicit module scanner pre-scans all dependencies before build
   # phases run. The auto-generated flutter_sharing_intent-Swift.h contains

@@ -23,195 +23,253 @@ dependencies:
 flutter_sharing_intent: ^(latest)
 ```
 
+## Quick start
+
+```sh
+flutter pub add flutter_sharing_intent
+dart run flutter_sharing_intent:setup      # patches AndroidManifest.xml and ios/Runner/Info.plist
+```
+
+The script is idempotent, keeps a `.bak` copy of every file it changes, and supports `--dry-run`,
+`--android` and `--ios`. Android is then done. iOS still needs a Share Extension target, which only
+Xcode can create — follow [iOS setup](#ios-setup) (about 5 steps). Prefer to edit the files yourself?
+Use the manual steps below.
+
 ## Usage
 
-We are using following methods :-
+The simplest way: one stream that delivers everything shared into your app, **exactly once and in
+order** — first the content that launched the app (if it was closed), then every later share
+(app in the foreground or background):
 
-- getMediaStream() \* => Sets up a broadcast stream for receiving incoming media share change events.
-- getInitialSharing() \* => To get sharing data when app is start.
-- reset() \* => To clear all sharing data
+```dart
+final subscription = FlutterSharingIntent.instance.sharedFiles.listen(
+  (List<SharedFile> files) {
+    for (final file in files) {
+      // file.type: TEXT, URL, IMAGE, VIDEO, FILE ...  file.value: text, link or local path
+    }
+  },
+  onError: (error) => debugPrint('Sharing error: $error'),
+);
 
-## Setup
+// when you no longer need it:
+// subscription.cancel();
+```
 
-### Android
+Listen at start-up (for example in `initState` of your root widget). A share that arrives before the
+first listener is kept and delivered to it. There is no need to call `getInitialSharing()` or
+`reset()` with `sharedFiles`; it is a broadcast stream and it never emits empty lists.
 
-Add the following intent filters to your [android/app/src/main/AndroidManifest.xml](./example/android/app/src/main/AndroidManifest.xml):
+Each shared item is a `SharedFile` with `value` (a local path, or the text/URL), `type`, `mimeType`,
+and for videos `thumbnail` and `duration`.
+
+### Separate calls (advanced)
+
+If you prefer to handle the launch content and later shares in different places, the lower-level
+calls are still available (see the [Full Example](#full-example)):
+
+- `getMediaStream()` — emits content shared **while the app is running** (foreground or background).
+- `getInitialSharing()` — returns the content that **launched** the app (it was closed). Returned once.
+- `reset()` — clears pending data you do not want delivered again.
+
+Call both on start-up. Do not mix them with `sharedFiles` for the same data: `sharedFiles` already
+consumes the launch content.
+
+## Android setup
+
+Add **one** intent filter to your launcher activity in `android/app/src/main/AndroidManifest.xml`
+and set `launchMode` to `singleTask`:
 
 ```xml
-<manifest xmlns:android="http://schemas.android.com/apk/res/android"
-    package="{YOUR_PACKAGE_NAME}">
+<activity
+    android:name=".MainActivity"
+    android:launchMode="singleTask"
+    ... >
 
-    /// Add this permission if you want to read files from external storage
-    <uses-permission android:name="android.permission.READ_EXTERNAL_STORAGE"/>
-.....
-
-  <application
-        android:name="io.flutter.app.FlutterApplication"
-        ...
-        >
-
-    <activity
-            android:name=".MainActivity"
-            android:configChanges="orientation|keyboardHidden|screenSize"
-            android:exported="true"
-            android:theme="@style/LaunchTheme"
-            android:hardwareAccelerated="true"
-            android:windowSoftInputMode="adjustResize"
-            android:screenOrientation="portrait"
-            android:launchMode="singleTask">
-
-            <!--TODO:  Add this filter, if you want support opening urls into your app-->
-            <intent-filter>
-               <action android:name="android.intent.action.VIEW" />
-               <category android:name="android.intent.category.DEFAULT" />
-               <category android:name="android.intent.category.BROWSABLE" />
-               <data
-                   android:scheme="https"
-                   android:host="example.com"
-                   android:pathPrefix="/invite"/>
-            </intent-filter>
-
-            <!--TODO: Add this filter, if you want to support sharing text into your app-->
-            <intent-filter>
-                <action android:name="android.intent.action.SEND" />
-                <category android:name="android.intent.category.DEFAULT" />
-                <data android:mimeType="text/*" />
-            </intent-filter>
-
-            <!--TODO: Add this filter, if you want to support sharing images into your app-->
-            <intent-filter>
-                <action android:name="android.intent.action.SEND" />
-                <category android:name="android.intent.category.DEFAULT" />
-                <data android:mimeType="image/*" />
-            </intent-filter>
-
-            <!--TODO: Add this filter, if you want to support sharing multi images into your app-->
-            <intent-filter>
-                <action android:name="android.intent.action.SEND_MULTIPLE" />
-                <category android:name="android.intent.category.DEFAULT" />
-                <data android:mimeType="image/*" />
-            </intent-filter>
-
-            <!--TODO: Add this filter, if you want to support sharing videos into your app-->
-            <intent-filter>
-                <action android:name="android.intent.action.SEND" />
-                <category android:name="android.intent.category.DEFAULT" />
-                <data android:mimeType="video/*" />
-            </intent-filter>
-
-            <!--TODO: Add this filter, if you want to support sharing multi videos into your app-->
-            <intent-filter>
-                <action android:name="android.intent.action.SEND_MULTIPLE" />
-                <category android:name="android.intent.category.DEFAULT" />
-                <data android:mimeType="video/*" />
-            </intent-filter>
-
-
-            <!--TODO: Add this filter, if you want to support sharing any type of files-->
-            <intent-filter>
-                <action android:name="android.intent.action.SEND" />
-                <category android:name="android.intent.category.DEFAULT" />
-                <data android:mimeType="*/*" />
-            </intent-filter>
-
-            <!--TODO: Add this filter, if you want to support sharing multiple files of any type-->
-            <intent-filter>
-                <action android:name="android.intent.action.SEND_MULTIPLE" />
-                <category android:name="android.intent.category.DEFAULT" />
-                <data android:mimeType="*/*" />
-            </intent-filter>
-      </activity>
-
-  </application>
-</manifest>
-....
+    <!-- flutter_sharing_intent: text, URLs, images, videos and any file (single or multiple) -->
+    <intent-filter>
+        <action android:name="android.intent.action.SEND" />
+        <action android:name="android.intent.action.SEND_MULTIPLE" />
+        <category android:name="android.intent.category.DEFAULT" />
+        <data android:mimeType="*/*" />
+    </intent-filter>
+</activity>
 ```
+
+No storage permission is needed: shared files are copied through the temporary access the sending
+app grants. Only add `READ_EXTERNAL_STORAGE` if a sender shares raw `file://` paths.
 
 > **Note:** `android:launchMode="singleTask"` is required on your `MainActivity`. Without it, Android
 > creates a new activity instance for each share intent instead of routing it to the running app,
 > which means `getMediaStream()` never fires for background shares. If you need a different launch
 > mode for another reason, `singleTop` also works.
 
-> **Tip – Limiting which file types appear in the share sheet:** Each `<intent-filter>` block above
-> registers your app for that MIME type. Remove any filters you don't need and your app will no
-> longer appear in the system share sheet for those types.  For example, to receive only images and
-> videos, keep only the `image/*` and `video/*` filters and remove the others.
+> **Tip – Limiting which file types appear in the share sheet:** Each `<intent-filter>` block registers
+> your app for that MIME type. The single `*/*` filter above accepts everything; to accept only some
+> types, use the per-type filters below instead and keep just the ones you need. Your app then no longer
+> appears in the system share sheet for the types you removed.
 
-## IOS
+### Optional: accept only specific types (Android)
 
-#### 1. Create Share Extension
-
-- Using Xcode, go to File/New/Target and Choose "Share Extension".
-- Give it a name, i.e., "Share Extension".
-
-Make sure the deployment target for Runner.app and the share extension is the same.
-
-#### 2. Update your [ios/Runner/Info.plist](./example/ios/Runner/Info.plist) for the following keys:
+Use these **instead of** the single `*/*` filter above, inside the same `<activity>`:
 
 ```xml
-...
-<key>AppGroupId</key>
-<string>$(CUSTOM_GROUP_ID)</string> 
+<!--TODO: Add this filter, if you want to support sharing text into your app-->
+<intent-filter>
+    <action android:name="android.intent.action.SEND" />
+    <category android:name="android.intent.category.DEFAULT" />
+    <data android:mimeType="text/*" />
+</intent-filter>
+
+<!--TODO: Add this filter, if you want to support sharing images into your app-->
+<intent-filter>
+    <action android:name="android.intent.action.SEND" />
+    <category android:name="android.intent.category.DEFAULT" />
+    <data android:mimeType="image/*" />
+</intent-filter>
+
+<!--TODO: Add this filter, if you want to support sharing multi images into your app-->
+<intent-filter>
+    <action android:name="android.intent.action.SEND_MULTIPLE" />
+    <category android:name="android.intent.category.DEFAULT" />
+    <data android:mimeType="image/*" />
+</intent-filter>
+
+<!--TODO: Add this filter, if you want to support sharing videos into your app-->
+<intent-filter>
+    <action android:name="android.intent.action.SEND" />
+    <category android:name="android.intent.category.DEFAULT" />
+    <data android:mimeType="video/*" />
+</intent-filter>
+
+<!--TODO: Add this filter, if you want to support sharing multi videos into your app-->
+<intent-filter>
+    <action android:name="android.intent.action.SEND_MULTIPLE" />
+    <category android:name="android.intent.category.DEFAULT" />
+    <data android:mimeType="video/*" />
+</intent-filter>
+
+<!--TODO: Add this filter, if you want to support sharing any type of files-->
+<intent-filter>
+    <action android:name="android.intent.action.SEND" />
+    <category android:name="android.intent.category.DEFAULT" />
+    <data android:mimeType="*/*" />
+</intent-filter>
+
+<!--TODO: Add this filter, if you want to support sharing multiple files of any type-->
+<intent-filter>
+    <action android:name="android.intent.action.SEND_MULTIPLE" />
+    <category android:name="android.intent.category.DEFAULT" />
+    <data android:mimeType="*/*" />
+</intent-filter>
+```
+
+### Optional: open links in your app (Android)
+
+To also receive web links that open your app (for example `https://example.com/invite/...`), add this
+second filter next to the one above, inside the same `<activity>`. It is **not** added by the setup
+script, because the scheme and host are specific to your app:
+
+```xml
+<!--TODO:  Add this filter, if you want support opening urls into your app-->
+<intent-filter>
+    <action android:name="android.intent.action.VIEW" />
+    <category android:name="android.intent.category.DEFAULT" />
+    <category android:name="android.intent.category.BROWSABLE" />
+    <data
+        android:scheme="https"
+        android:host="example.com"
+        android:pathPrefix="/invite" />
+</intent-filter>
+```
+
+Change `scheme`, `host` and `pathPrefix` to your own link (a custom scheme such as `myapp://` also
+works). The opened link arrives in `getInitialSharing()` / `getMediaStream()` as a `SharedFile` with
+`type == SharedMediaType.URL` and the full link in `value`.
+
+> This works on **Android only**. On iOS this plugin does not receive universal links; it only handles
+> the URL its own Share Extension opens. Use your usual deep-link setup there.
+
+## iOS setup
+
+iOS shares through a *Share Extension*: a small separate target that copies the content into an App
+Group, then opens your app. The plugin ships the extension's code, so there is nothing to copy.
+
+New Flutter apps use **Swift Package Manager (SPM)**, not CocoaPods, so the steps below need no
+Podfile. If your app still uses CocoaPods, see [Using CocoaPods instead](#using-cocoapods-instead).
+Requires Flutter 3.41 or newer and iOS 13+ (Xcode 27 needs an iOS 15+ deployment target).
+
+#### 1. Create the Share Extension
+
+In Xcode: **File → New → Target → Share Extension**, name it e.g. `Share Extension`. Give Runner and the
+extension the same deployment target.
+
+#### 2. Register the URL scheme in [ios/Runner/Info.plist](./example/ios/Runner/Info.plist)
+
+Done by `dart run flutter_sharing_intent:setup`. By hand:
+
+```xml
 <key>CFBundleURLTypes</key>
-	<array>
-		<dict>
-			<key>CFBundleTypeRole</key>
-			<string>Editor</string>
-			<key>CFBundleURLSchemes</key>
-			<array>
-				<string>SharingMedia-$(PRODUCT_BUNDLE_IDENTIFIER)</string>
-			</array>
-		</dict>
-	</array>
-
-<key>NSPhotoLibraryUsageDescription</key>
-<string>To upload photos, please allow permission to access your photo library.</string>
-...
+<array>
+    <dict>
+        <key>CFBundleTypeRole</key>
+        <string>Editor</string>
+        <key>CFBundleURLSchemes</key>
+        <array>
+            <string>SharingMedia-$(PRODUCT_BUNDLE_IDENTIFIER)</string>
+        </array>
+    </dict>
+</array>
 ```
 
+No photo-library permission is required: the extension copies files itself.
 
-#### 3. Add the following to your [ios/Podfile](./example/ios/Podfile):
-```ruby
-...
-target 'Runner' do
-  use_frameworks!
-  use_modular_headers!
+#### 3. Link the plugin into the Share Extension
 
-  flutter_install_all_ios_pods File.dirname(File.realpath(__FILE__))
+Flutter adds the plugin to your `Runner` target for you, but the extension is a separate target, so it
+needs the same package ([Flutter's documented step](https://docs.flutter.dev/platform-integration/ios/app-extensions)
+for extra targets). The extension then compiles the plugin's code itself; it does not carry a second
+Flutter engine, it uses the one embedded in your app.
 
-  # Share Extension is name of Extension which you created which is in this case 'Share Extension'
-  target 'Share Extension' do
-    inherit! :search_paths
-  end
-end
-...
-```
+1. Run `flutter pub get` once, so Flutter generates
+   `ios/Flutter/ephemeral/Packages/FlutterGeneratedPluginSwiftPackage`.
+2. Open `ios/Runner.xcworkspace` in Xcode and select the **Share Extension** target.
+3. Go to **General → Frameworks, Libraries, and Embedded Content** and click **+**.
+4. Choose **FlutterGeneratedPluginSwiftPackage** from the list. If it is not listed: **Add Other… →
+   Add Package Dependency… → Add Local…**, pick
+   `ios/Flutter/ephemeral/Packages/FlutterGeneratedPluginSwiftPackage`, and add it to the
+   **Share Extension** target.
 
-#### 4. Add Runner and Share Extension in the same group
+You only do this once. Skipping it fails the build with `Unable to resolve module dependency:
+'flutter_sharing_intent'` in `ShareViewController.swift`.
 
-* Go to `Signing & Capabilities` tab and add App Groups capability in **BOTH** Targets: `Runner` and `Share Extension`
-* Add a new container with the name of your choice. For example `group.MyContainer` in the example project its `group.com.techind.flutterSharingIntentExample`
-* Add User-Defined(`Build Settings -> +`) string `CUSTOM_GROUP_ID` in **BOTH** Targets: `Runner` and `Share Extension` and set value to group id created above. You can use different group ids depends on your flavor schemes
+#### 4. Add the App Group to both targets
 
-> **Important:** The `CUSTOM_GROUP_ID` value **must be identical** in both the Runner target and the
-> Share Extension target. A mismatch is the most common reason the sharing callback never fires —
-> the extension writes shared data to one App Group container while the plugin reads from a different
-> one. Double-check `Build Settings → User-Defined → CUSTOM_GROUP_ID` in both targets after any
-> rename or flavor change.
+In **Signing & Capabilities**, add the **App Groups** capability to **both** `Runner` and
+`Share Extension`, with the *same* group: **`group.<your app bundle id>`**
+(e.g. `group.com.example.myapp`). That is all: the plugin uses this name by default.
 
-##### Make sure the deployment target for Runner.app and the share extension is the same.
+<details>
+<summary>Need a different group id (flavors, existing group)?</summary>
 
-
-#### 5. Add the following code in [ios/Share Extension/Info.plist](./example/ios/Share%20Extension/Info.plist):
+Add `AppGroupId` to the Info.plist of **both** targets, with identical values:
 
 ```xml
-....
-    <key>AppGroupId</key>
-    <string>$(CUSTOM_GROUP_ID)</string>
-    <key>CFBundleVersion</key>
-    <string>$(FLUTTER_BUILD_NUMBER)</string>
-	<key>NSExtension</key>
-    <dict>
+<key>AppGroupId</key>
+<string>$(CUSTOM_GROUP_ID)</string>
+```
+
+and define the user-defined build setting `CUSTOM_GROUP_ID` in **both** targets. An empty or
+undefined value falls back to `group.<your app bundle id>`. A mismatch between the two targets is the
+most common reason the share callback never fires — see Troubleshooting.
+</details>
+
+#### 5. Configure [ios/Share Extension/Info.plist](./example/ios/Share%20Extension/Info.plist)
+
+Replace the generated `NSExtension` dictionary with the types you accept:
+
+```xml
+<key>NSExtension</key>
+<dict>
     <key>NSExtensionAttributes</key>
     <dict>
         <key>PHSupportedMediaTypes</key>
@@ -242,100 +300,154 @@ end
             <!-- To share plain text into your app -->
             <key>NSExtensionActivationSupportsPlainText</key>
             <true/>
-          
         </dict>
     </dict>
     <key>NSExtensionMainStoryboard</key>
     <string>MainInterface</string>
     <key>NSExtensionPointIdentifier</key>
     <string>com.apple.share-services</string>
-    </dict>
-....
+</dict>
 ```
 
+Delete the entries for types you do not want; the app then no longer appears in the share sheet for them.
 
-[//]: # (#### 5. Add following code to [ios/Runner/Runner.entitlements]&#40;./example/ios/Runner/Runner.entitlements&#41;:)
+#### 6. Make `ShareViewController` inherit `FSIShareViewController`
 
-[//]: # ()
-[//]: # ()
-[//]: # (```xml)
-
-[//]: # (....)
-
-[//]: # (    <!--TODO:  Add this tag-->)
-
-[//]: # (    <key>com.apple.security.application-groups</key>)
-
-[//]: # (    <array>)
-
-[//]: # (    <string>group.com.techind.flutterSharingIntentExample</string>)
-
-[//]: # (    </array>)
-
-[//]: # (....)
-
-[//]: # (```)
-
-[//]: # ()
-[//]: # (Here `group.com.techind.flutterSharingIntentExample` is the App Group ID created in previous step.)
-
-#### 6. Make your `ShareViewController` [ios/Share Extension/ShareViewController.swift](./example/ios/Share%20Extension/ShareViewController.swift) inherit from `FSIShareViewController`:
-
-You no longer need to copy any controller file into your Share Extension. Just
-`import flutter_sharing_intent` and inherit from `FSIShareViewController`, which
-ships with the plugin:
+Replace the generated [ios/Share Extension/ShareViewController.swift](./example/ios/Share%20Extension/ShareViewController.swift):
 
 ```swift
-// If you get a `no such module 'flutter_sharing_intent'` error,
-// go to Build Phases of your Runner target and move
-// `Embed Foundation Extension` to the top of `Thin Binary`.
+// If you get a `no such module 'flutter_sharing_intent'` error, go to Build Phases of your
+// Runner target and move `Embed Foundation Extension` above `Thin Binary`.
 
 import flutter_sharing_intent
 
 class ShareViewController: FSIShareViewController {
 
-    // Override this method to return false if you don't want to redirect
-    // to the host app automatically. Default is true.
-    // override func shouldAutoRedirect() -> Bool {
-    //     return false
-    // }
-
+    // Return false to keep the share sheet open and redirect only when the user taps "Post".
+    // override func shouldAutoRedirect() -> Bool { false }
 }
 ```
 
-#### 7. Add following code in your host app AppDelegate file - [ios/Runner/AppDelegate.swift](./example/ios/Runner/AppDelegate.swift)
-> **⚠️ IMPORTANT NOTE**  
-> Do **NOT** replace your existing `AppDelegate.swift` file or remove any existing code.  
-> You should **add the following snippet** to your current file and merge it with your existing logic.  
+#### 7. Forward the URL in your [ios/Runner/AppDelegate.swift](./example/ios/Runner/AppDelegate.swift)
+
+> **⚠️ IMPORTANT NOTE**
+> Do **NOT** replace your existing `AppDelegate.swift` file or remove any existing code.
+> You should **add the following snippet** to your current file and merge it with your existing logic.
 > Keep any other URL handling logic you already have (Firebase, uni_links, deep links, etc.).
 
 ```swift
-    import flutter_sharing_intent
-    ....
-    override func application(_ app: UIApplication, open url: URL, options: [UIApplication.OpenURLOptionsKey : Any] = [:]) -> Bool {
-
-     let sharingIntent = SwiftFlutterSharingIntentPlugin.instance
-     /// if the url is made from SwiftFlutterSharingIntentPlugin then handle it with plugin [SwiftFlutterSharingIntentPlugin]
-     if sharingIntent.hasSameSchemePrefix(url: url) {
-         return sharingIntent.application(app, open: url, options: options)
-     }
-
-     // Proceed url handling for other Flutter libraries like uni_links
-     return super.application(app, open: url, options:options)
-   }
-    ....
+import flutter_sharing_intent
+// ...
+override func application(_ app: UIApplication, open url: URL,
+                          options: [UIApplication.OpenURLOptionsKey: Any] = [:]) -> Bool {
+    let sharingIntent = SwiftFlutterSharingIntentPlugin.instance
+    /// if the url is made from SwiftFlutterSharingIntentPlugin then handle it with plugin [SwiftFlutterSharingIntentPlugin]
+    if sharingIntent.hasSameSchemePrefix(url: url) {
+        return sharingIntent.application(app, open: url, options: options)
+    }
+    // Proceed url handling for other Flutter libraries like uni_links
+    return super.application(app, open: url, options: options)
+}
 ```
 
-#### 8. UIScene lifecycle (Flutter 3.38+)
+#### 8. UIScene lifecycle (required on newer iOS)
 
-The plugin auto-registers as a `FlutterSceneLifeCycleDelegate` — share URLs keep working under UIScene.
+> **Without this step the app crashes immediately on launch on newer iOS versions** (iOS 27 and later;
+> the crash report shows `UIApplicationEvaluateRuntimeIssueForNoSceneLifecycleAdoption`, and older
+> versions log "`UIScene` lifecycle will soon be required"). Apps created with Flutter 3.38+ already
+> have it; older apps must migrate. It also matters for sharing: a share that launches a closed app
+> creates the app's first scene.
 
-If your host app adopts `UIApplicationSceneManifest`:
+Follow [docs.flutter.dev/to/uiscene-migration](https://docs.flutter.dev/to/uiscene-migration). In short:
 
-- Move `GeneratedPluginRegistrant.register(...)` from `application:didFinishLaunchingWithOptions:` into `didInitializeImplicitFlutterEngine` (see [docs.flutter.dev/to/uiscene-migration](https://docs.flutter.dev/to/uiscene-migration)).
-- If your router still receives `SharingMedia-<bundle>://...` URLs, filter that scheme in its redirect — payload is already delivered via `getInitialSharing` / `getMediaStream`.
+1. Add `ios/Runner/SceneDelegate.swift`:
+   ```swift
+   import Flutter
+   import UIKit
+
+   class SceneDelegate: FlutterSceneDelegate {
+   }
+   ```
+   and add the file to the **Runner** target in Xcode.
+2. Add the scene manifest to `ios/Runner/Info.plist`:
+   ```xml
+   <key>UIApplicationSceneManifest</key>
+   <dict>
+   	<key>UIApplicationSupportsMultipleScenes</key>
+   	<false/>
+   	<key>UISceneConfigurations</key>
+   	<dict>
+   		<key>UIWindowSceneSessionRoleApplication</key>
+   		<array>
+   			<dict>
+   				<key>UISceneClassName</key>
+   				<string>UIWindowScene</string>
+   				<key>UISceneConfigurationName</key>
+   				<string>flutter</string>
+   				<key>UISceneDelegateClassName</key>
+   				<string>$(PRODUCT_MODULE_NAME).SceneDelegate</string>
+   				<key>UISceneStoryboardFile</key>
+   				<string>Main</string>
+   			</dict>
+   		</array>
+   	</dict>
+   </dict>
+   ```
+3. In `AppDelegate.swift`, adopt `FlutterImplicitEngineDelegate` and move
+   `GeneratedPluginRegistrant.register(...)` out of `didFinishLaunchingWithOptions`:
+   ```swift
+   @objc class AppDelegate: FlutterAppDelegate, FlutterImplicitEngineDelegate {
+     func didInitializeImplicitFlutterEngine(_ engineBridge: FlutterImplicitEngineBridge) {
+       GeneratedPluginRegistrant.register(with: engineBridge.pluginRegistry)
+     }
+   }
+   ```
+
+The plugin registers itself as a `FlutterSceneLifeCycleDelegate`, so shares keep working under UIScene.
+If your router still receives `SharingMedia-<bundle>://...` URLs, ignore that scheme there: the content
+is already delivered through `sharedFiles` / `getInitialSharing`.
+
+> **Files:** on iOS, shared files are copied into your App Group container and on Android into the app
+> cache. Both are cleaned of copies older than 7 days; delete files earlier yourself when you are done.
+
+### Using CocoaPods instead
+
+Only for apps that still build with CocoaPods (Flutter's `enable-swift-package-manager: false` opt-out,
+which the Flutter team discourages and plans to remove). Instead of step 3, add the extension to your
+[ios/Podfile](./example/ios/Podfile):
+
+```ruby
+target 'Runner' do
+  use_frameworks!
+  use_modular_headers!
+
+  flutter_install_all_ios_pods File.dirname(File.realpath(__FILE__))
+
+  # Use the exact name of the extension target you created.
+  target 'Share Extension' do
+    inherit! :search_paths
+  end
+end
+```
+
+then run `pod install`. If the build says `'Flutter/Flutter.h' file not found`, `use_frameworks!` is
+missing. On Xcode 27, Flutter's own pod still declares an iOS 13 target; add this to your Podfile's
+`post_install` so every pod is at least iOS 15:
+
+```ruby
+installer.pods_project.targets.each do |target|
+  target.build_configurations.each do |config|
+    if config.build_settings['IPHONEOS_DEPLOYMENT_TARGET'].to_f < 15.0
+      config.build_settings['IPHONEOS_DEPLOYMENT_TARGET'] = '15.0'
+    end
+  end
+end
+```
 
 ## Full Example
+
+This example uses the separate calls (`getMediaStream()` + `getInitialSharing()`). For the shorter
+one-stream version see [Usage](#usage).
 
 ```dart
 import 'dart:async';
@@ -430,8 +542,9 @@ class _MyAppState extends State<MyApp> {
 
 ## Troubleshooting
 
-* Error: No such module 'flutter_sharing_intent'
-  *  Fix: Go to Build Phases of your Runner target and move `Embed Foundation Extension` to the top of `Thin Binary`.
+* Error: `Unable to resolve module dependency: 'flutter_sharing_intent'` / No such module 'flutter_sharing_intent'
+  * Swift Package Manager (default): the **Share Extension** target is not linked to the plugin. Do [step 3](#3-link-the-plugin-into-the-share-extension).
+  * CocoaPods: Go to Build Phases of your Runner target and move `Embed Foundation Extension` to the top of `Thin Binary`, and make sure the extension target is in your Podfile.
 
 
 * Error: App does not build after adding Share Extension?
@@ -447,14 +560,35 @@ class _MyAppState extends State<MyApp> {
   * Fix: In Xcode, open your **Runner** target → **Build Phases** tab. Drag the **Embed Foundation Extensions** (or **Embed App Extensions**) phase so it appears **above** the **Thin Binary** phase. Clean the build folder (`Product → Clean Build Folder`) and rebuild.
   * Reference: [Flutter issue #135739](https://github.com/flutter/flutter/issues/135739)
 
-* Error (Xcode): `'Flutter/Flutter.h' file not found`
+* Error (Xcode, CocoaPods only): `'Flutter/Flutter.h' file not found`
   * This usually means `use_frameworks!` is missing from your `ios/Podfile`. The plugin requires dynamic frameworks.
   * Fix: Add `use_frameworks!` inside the `target 'Runner' do` block in your `ios/Podfile` (see the Podfile snippet in the iOS Setup section above), then run `pod install` again.
 
+* Error (Xcode 27): `The iOS deployment target 'IPHONEOS_DEPLOYMENT_TARGET' is set to 13.0/14.0, but the range of supported deployment target versions is 15.0 to ...`
+  * Fix: set the iOS deployment target of **Runner** and **Share Extension** to 15.0 or higher (Build Settings → Deployment). With CocoaPods also raise the Podfile platform and add the `post_install` snippet from [Using CocoaPods instead](#using-cocoapods-instead).
+
+* iOS: a large video takes a while before the app opens
+  * The Share Extension has to copy the file into the App Group first. It shows a "Preparing…" overlay with a progress bar during that time. Override `showsProgress` (return `false` to hide it) or `progressMessage(completed:total:)` (to localize the text) in your `ShareViewController`.
+  * Android copies shared content in the app after it opens, with no progress signal yet; large files can take a few seconds before `sharedFiles` emits.
+
+* iOS: the share sheet closes but my app does not open (the shared file shows up when I open the app myself)
+  * Apple provides **no supported way** for a Share Extension to open its containing app, and on recent iOS versions (18 and later) the system often refuses. The shared content is still saved: it reaches your app through `sharedFiles` / `getInitialSharing()` as soon as the app comes to the foreground.
+  * The plugin tries to open the app in this order: `UIApplication` reached through the responder chain, then `NSExtensionContext.open`. If neither works it shows "Saved. Open the app to continue." instead of closing silently.
+  * Customize it in your `ShareViewController`: override `hostAppNotOpenedMessage` (e.g. to localize), `hostAppDidNotOpen()` (your own UI), or return `false` from `usesResponderChainOpen` to skip the responder-chain attempt.
+  * To see what happened on a device, call `FlutterSharingIntent.instance.shareDebugLogs()` and look for the `redirectToHostApp:` lines (`handled=`, `success=`).
+
+* iOS console: `Couldn't read values in CFPrefsPlistSource ... kCFPreferencesAnyUser ... detaching from cfprefsd`
+  * A harmless system message printed when an App Group's `UserDefaults` is read. The shared data is still read correctly; you can ignore it.
+
+* iOS: the app crashes immediately when it opens (after a share, or on launch)
+  * Check the crash report for `UIApplicationEvaluateRuntimeIssueForNoSceneLifecycleAdoption`: your app has not adopted the UIScene lifecycle, which newer iOS versions enforce. Do [step 8](#8-uiscene-lifecycle-required-on-newer-ios).
+
 * iOS: App loads after sharing, but the sharing callback never fires / `getMediaStream()` receives no data
   * The most common cause is an **App Group ID mismatch** between the Runner target and the Share Extension target.  The Share Extension writes to one group container and the plugin reads from a different one, so the data is never delivered.
-  * Fix: In Xcode, verify that the `CUSTOM_GROUP_ID` User-Defined build setting is set to **exactly the same string** in both the `Runner` target and the `Share Extension` target (Build Settings → User-Defined → CUSTOM_GROUP_ID).  Also confirm both targets have the same App Group enabled under Signing & Capabilities.
-  * Additional check: make sure `AppGroupId` in both `ios/Runner/Info.plist` and `ios/Share Extension/Info.plist` is `$(CUSTOM_GROUP_ID)` (not a hard-coded string that might differ between flavors).
+  * Fix (default setup): both `Runner` and `Share Extension` must have the **App Groups** capability with the *same* group, `group.<your app bundle id>` (Signing & Capabilities). The extension's bundle id must be `<app bundle id>.<extension name>`.
+  * Custom group id: if you set `AppGroupId` in the Info.plist files, the value must be **identical** in `Runner` and `Share Extension` (and the `CUSTOM_GROUP_ID` build setting defined in both). An empty value falls back to `group.<your app bundle id>`.
+  * Still stuck? Call `FlutterSharingIntent.instance.shareDebugLogs()` and read the `[ShareVC]` / `[Plugin]` lines: they print the group id each side resolved.
+
 
 * How do I get the file extension from a shared file?
   * The `SharedFile.mimeType` field contains the MIME type string (e.g. `"image/jpeg"`, `"application/pdf"`).  Derive the extension from it:

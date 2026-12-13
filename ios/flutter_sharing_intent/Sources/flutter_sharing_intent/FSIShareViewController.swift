@@ -14,49 +14,29 @@ public let kUserDefaultsMessageKey = "SharingMessageKey"
 public let kAppGroupIdKey = "AppGroupId"
 public let kAppChannel = "flutter_sharing_intent"
 
-// extension UIViewController {
-//     func showToast(_ message: String, duration: Double = 2.0) {
-//         let toastLabel = UILabel()
-//         toastLabel.backgroundColor = UIColor.black.withAlphaComponent(0.7)
-//         toastLabel.textColor = UIColor.white
-//         toastLabel.textAlignment = .center
-//         toastLabel.font = UIFont.systemFont(ofSize: 14)
-//         toastLabel.text = message
-//         toastLabel.alpha = 0.0
-//         toastLabel.numberOfLines = 0
-//         toastLabel.layer.cornerRadius = 10
-//         toastLabel.clipsToBounds = true
-//
-//         let maxWidthPercentage: CGFloat = 0.8
-//         let maxMessageSize = CGSize(
-//             width: self.view.bounds.size.width * maxWidthPercentage,
-//             height: self.view.bounds.size.height * maxWidthPercentage
-//         )
-//
-//         var expectedSize = toastLabel.sizeThatFits(maxMessageSize)
-//         expectedSize.width += 24
-//         expectedSize.height += 16
-//
-//         toastLabel.frame = CGRect(
-//             x: (self.view.frame.size.width - expectedSize.width) / 2,
-//             y: self.view.frame.size.height - expectedSize.height - 50,
-//             width: expectedSize.width,
-//             height: expectedSize.height
-//         )
-//
-//         self.view.addSubview(toastLabel)
-//
-//         UIView.animate(withDuration: 0.5, animations: {
-//             toastLabel.alpha = 1.0
-//         }) { _ in
-//             UIView.animate(withDuration: 0.5, delay: duration, options: .curveEaseOut, animations: {
-//                 toastLabel.alpha = 0.0
-//             }) { _ in
-//                 toastLabel.removeFromSuperview()
-//             }
-//         }
-//     }
-// }
+/// Bundle id of the host app. Inside the Share Extension (`<host>.<extension>`)
+/// that is the extension's id minus its last component; in the app itself it is
+/// simply the bundle id.
+func fsiHostBundleIdentifier() -> String {
+    let id = Bundle.main.bundleIdentifier ?? ""
+    guard Bundle.main.bundlePath.hasSuffix(".appex"), let dot = id.lastIndex(of: ".") else { return id }
+    return String(id[..<dot])
+}
+
+/// App Group shared by the host app and its Share Extension.
+///
+/// Defaults to `group.<host bundle id>`, so most apps need no configuration. An
+/// `AppGroupId` Info.plist entry overrides it (flavors, custom ids). An empty or
+/// unresolved value (e.g. `$(CUSTOM_GROUP_ID)` with no such build setting)
+/// counts as "not set" instead of silently breaking the hand-off.
+func fsiAppGroupId() -> String {
+    if let custom = (Bundle.main.object(forInfoDictionaryKey: kAppGroupIdKey) as? String)?
+        .trimmingCharacters(in: .whitespacesAndNewlines),
+       !custom.isEmpty, !custom.hasPrefix("$(") {
+        return custom
+    }
+    return "group.\(fsiHostBundleIdentifier())"
+}
 
 // @objc(FSIShareViewController)
 @available(swift, introduced: 5.0)
@@ -64,19 +44,49 @@ open class FSIShareViewController: SLComposeServiceViewController {
     // MARK: - Config
     private(set) var hostAppBundleIdentifier: String = ""
     private(set) var appGroupId: String = ""
-    
+
+    // Every shared file is copied into <App Group>/FSIShares/<uuid>/<name>.
+    // A folder per file means two files with the same name can never overwrite
+    // each other. Folders older than `staleShareAge` are removed on the next share.
+    private let shareFolderName = "FSIShares"
+    private let staleShareAge: TimeInterval = 7 * 24 * 60 * 60
+
     // Results
     private var sharedMedia: [SharingFile] = []
-    
+
+    // Attachment callbacks arrive on arbitrary queues, concurrently. Each one
+    // writes only its own slot of `results`, under `resultsLock`, which also keeps
+    // the original attachment order.
+    private let resultsLock = NSLock()
+    private var results: [SharingFile?] = []
+    private var hadLoadError = false
+
+    // viewDidAppear can fire more than once (e.g. after an alert is dismissed).
+    private var didStartProcessing = false
+
+    // The hand-off to the host app finishes exactly once (main thread only).
+    private var redirectFinished = false
+
+    // Progress overlay. Item/byte counters are written from the copy threads under
+    // `progressLock`; the overlay itself is only touched on the main thread.
+    private var progressView: FSIProgressView?
+    private let progressLock = NSLock()
+    private var totalItems = 0
+    private var finishedItems = 0
+    private var totalBytes: Int64 = 0
+    private var copiedBytes: Int64 = 0
+    private var shownFraction: Float = 0
+    private let shownFractionLock = NSLock()
+
     // Debug
     private let debugLogs = false
-    
+
     // MARK: - Lifecycle
     open override func viewDidLoad() {
         super.viewDidLoad()
         loadIds()
     }
-    
+
     open override func isContentValid() -> Bool {
         return true
     }
@@ -87,6 +97,42 @@ open class FSIShareViewController: SLComposeServiceViewController {
     // happens only when the user taps "Post". Default is true.
     open func shouldAutoRedirect() -> Bool {
         return true
+    }
+
+    // Large files (a long video) take a while to copy, so the share sheet shows a
+    // "Preparing…" overlay with a progress bar. Return false to turn it off.
+    open var showsProgress: Bool {
+        return true
+    }
+
+    // Text of the overlay. `completed` of `total` files are done. Override to localize.
+    open func progressMessage(completed: Int, total: Int) -> String {
+        if total <= 1 { return "Preparing…" }
+        return "Preparing \(min(completed + 1, total)) of \(total)…"
+    }
+
+    // iOS gives Share Extensions no supported way to open their containing app, and
+    // NSExtensionContext.open(_:) is not honoured for them on recent iOS versions. The plugin
+    // therefore also tries to reach UIApplication through the responder chain. Return false
+    // to skip that attempt (for example if your App Store review does not accept it).
+    open var usesResponderChainOpen: Bool {
+        return true
+    }
+
+    // Shown when the system would not open the host app. The shared content is already saved
+    // in the App Group and the app delivers it the next time it is opened. Override to localize.
+    open var hostAppNotOpenedMessage: String {
+        return "Saved. Open the app to continue."
+    }
+
+    // Called when the host app could not be opened automatically. The default tells the user
+    // where their content went and closes the share sheet when they tap OK.
+    open func hostAppDidNotOpen() {
+        let alert = UIAlertController(title: nil, message: hostAppNotOpenedMessage, preferredStyle: .alert)
+        alert.addAction(UIAlertAction(title: "OK", style: .default) { [weak self] _ in
+            self?.completeAndExit()
+        })
+        present(alert, animated: true, completion: nil)
     }
 
     open override func didSelectPost() {
@@ -102,239 +148,280 @@ open class FSIShareViewController: SLComposeServiceViewController {
         } else {
             self.saveAndRedirect()
         }
-        // If the UI Post is used, save and redirect using contentText
-//        saveAndRedirect(message: contentText)
     }
-    
+
     open override func viewDidAppear(_ animated: Bool) {
         super.viewDidAppear(animated)
         // Process attachments automatically on appear like original FSI
         processAttachments()
     }
-    
+
     // MARK: - Load Ids
     private func loadIds() {
-        let shareExtId = Bundle.main.bundleIdentifier ?? ""
-        if let idx = shareExtId.lastIndex(of: ".") {
-            hostAppBundleIdentifier = String(shareExtId[..<idx])
-        } else {
-            hostAppBundleIdentifier = shareExtId
-        }
-        let custom = Bundle.main.object(forInfoDictionaryKey: kAppGroupIdKey) as? String
-        appGroupId = custom ?? "group.\(hostAppBundleIdentifier)"
+        hostAppBundleIdentifier = fsiHostBundleIdentifier()
+        appGroupId = fsiAppGroupId()
         log("loaded host=\(hostAppBundleIdentifier) group=\(appGroupId)")
     }
-    
-    // MARK: - Attachment processing (clean RSI style, preserve FSI features)
-    private func processAttachments() {
-        log("processAttachments: viewDidAppear fired")
-        guard let content = extensionContext?.inputItems.first as? NSExtensionItem else {
-            log("processAttachments: no NSExtensionItem in inputItems — completing")
-            completeAndExit()
-            return
-        }
 
-        guard let attachments = content.attachments, !attachments.isEmpty else {
+    // MARK: - Attachment processing
+    private func processAttachments() {
+        guard !didStartProcessing else { return }
+        didStartProcessing = true
+        log("processAttachments: viewDidAppear fired")
+
+        // Some apps hand over several NSExtensionItems, each with its own attachments.
+        let items = (extensionContext?.inputItems as? [NSExtensionItem]) ?? []
+        let attachments = items.flatMap { $0.attachments ?? [] }
+        guard !attachments.isEmpty else {
             log("processAttachments: no attachments — completing")
             completeAndExit()
             return
         }
-        
+
         log("processAttachments: \(attachments.count) attachment(s), types=\(attachments.map { $0.registeredTypeIdentifiers })")
+        removeStaleShares()
+        results = Array(repeating: nil, count: attachments.count)
+        progressLock.lock()
+        totalItems = attachments.count
+        progressLock.unlock()
+        scheduleProgressOverlay()
+
         // Use DispatchGroup to wait for async loads
         let group = DispatchGroup()
         for (index, provider) in attachments.enumerated() {
             group.enter()
-            // Try all SharedMediaType options similar to RSI but preserve explicit FSI order
-            if provider.isImage {
-                // Use loadFileRepresentation so that Photos-library assets and transient
-                // screenshot files (e.g. freshly taken screenshots on iOS 16+) are
-                // materialised to a readable file:// URL before we try to copy them.
-                // loadItem can return a ph:// or other non-file URL that FileManager
-                // cannot copy, causing silent failure and the host app never opening.
-                provider.loadFileRepresentation(forTypeIdentifier: UType.image) { [weak self] url, error in
-                    defer { group.leave() }
-                    guard let self = self, error == nil, let url = url else { self?.dismissWithError(); return }
-                    self.handleImageItem(data: url as NSURL, index: index, total: attachments.count)
-                }
-                continue
+            loadAttachment(provider) { [weak self] file in
+                self?.store(file, at: index)
+                self?.itemFinished()
+                group.leave()
             }
-            
-            if provider.isMovie {
-                provider.loadItem(forTypeIdentifier: UType.movie, options: nil) { [weak self] data, error in
-                    defer { group.leave() }
-                    guard let self = self, error == nil else { self?.dismissWithError(); return }
-                    self.handleVideoItem(data: data, index: index, total: attachments.count)
-                }
-                continue
-            }
-            
-            if provider.isFile {
-                provider.loadItem(forTypeIdentifier: UType.fileURL, options: nil) { [weak self] data, error in
-                    defer { group.leave() }
-                    guard let self = self, error == nil else { self?.dismissWithError(); return }
-                    self.handleFileItem(data: data, index: index, total: attachments.count)
-                }
-                continue
-            }
-            
-            if provider.isURL {
-                provider.loadItem(forTypeIdentifier: UType.url, options: nil) { [weak self] data, error in
-                    defer { group.leave() }
-                    guard let self = self, error == nil else { self?.dismissWithError(); return }
-                    self.handleUrlItem(data: data, index: index, total: attachments.count)
-                }
-                continue
-            }
-            
-            if provider.isText {
-                let id = provider.hasItemConformingToTypeIdentifier(UType.plainText)
-                ? UType.plainText
-                : UType.text
-                provider.loadItem(forTypeIdentifier: id, options: nil) { [weak self] data, error in
-                    defer { group.leave() }
-                    guard let self = self, error == nil else { self?.dismissWithError(); return }
-                    self.handleTextItem(data: data, index: index, total: attachments.count)
-                }
-                continue
-            }
-            
-            if provider.isData {
-                provider.loadItem(forTypeIdentifier: UType.data, options: nil) { [weak self] data, error in
-                    defer { group.leave() }
-                    guard let self = self, error == nil else { self?.dismissWithError(); return }
-                    self.handleFileItem(data: data, index: index, total: attachments.count)
-                }
-                continue
-            }
-            
-            if provider.isItem {
-                provider.loadItem(forTypeIdentifier: UType.item, options: nil) { [weak self] data, error in
-                    defer { group.leave() }
-                    guard let self = self, error == nil else { self?.dismissWithError(); return }
-                    self.handleFileItem(data: data, index: index, total: attachments.count)
-                }
-                continue
-            }
-                    
-            log("Unknown provider type: \(provider.registeredTypeIdentifiers)")
-
-            // Unknown type: just leave
-            group.leave()
         }
-        
+
         group.notify(queue: .main) { [weak self] in
             guard let self = self else { return }
+            self.sharedMedia = self.results.compactMap { $0 }
             self.log("processAttachments: group.notify — sharedMedia.count=\(self.sharedMedia.count)")
-            // if we have media -> media, else fallback to complete
             if !self.sharedMedia.isEmpty {
                 // Auto-redirect to the host app unless the subclass opted out.
                 // When opted out, keep the compose UI so the user can add a
                 // message and tap "Post" (handled in didSelectPost).
                 if self.shouldAutoRedirect() {
+                    self.updateProgressOverlay(text: "Opening…", fraction: 1)
                     self.saveAndRedirect()
+                } else {
+                    self.hideProgressOverlay()
                 }
+            } else if self.hadLoadError {
+                self.hideProgressOverlay()
+                self.showErrorAndExit()
             } else {
                 self.log("No shared media — stopping.")
                 self.completeAndExit()
             }
         }
     }
-    
-    // MARK: - Individual handlers (preserve FSI behavior)
-    private func handleTextItem(data: NSSecureCoding?, index: Int, total: Int) {
+
+    // MARK: - Progress overlay
+    // Shown only when preparing takes longer than a moment, so quick text/URL shares
+    // do not flash it.
+    private func scheduleProgressOverlay() {
+        guard showsProgress else { return }
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.4) { [weak self] in
+            guard let self = self, self.progressView == nil, !self.redirectFinished else { return }
+            self.progressLock.lock()
+            let done = self.totalItems > 0 && self.finishedItems >= self.totalItems
+            self.progressLock.unlock()
+            if done { return }   // already finished: nothing to show
+            let overlay = FSIProgressView(frame: self.view.bounds)
+            self.view.addSubview(overlay)
+            self.progressView = overlay
+            self.refreshProgressOverlay()
+        }
+    }
+
+    private func updateProgressOverlay(text: String, fraction: Float?) {
+        DispatchQueue.main.async { [weak self] in
+            self?.progressView?.update(text: text, fraction: fraction)
+        }
+    }
+
+    private func hideProgressOverlay() {
+        DispatchQueue.main.async { [weak self] in
+            self?.progressView?.removeFromSuperview()
+            self?.progressView = nil
+        }
+    }
+
+    // Safe from any queue: reads the counters, then updates the overlay on the main thread.
+    private func refreshProgressOverlay() {
+        progressLock.lock()
+        let finished = finishedItems
+        let total = totalItems
+        let bytesFraction: Float? = totalBytes > 0 ? Float(copiedBytes) / Float(totalBytes) : nil
+        let itemsFraction: Float = total > 0 ? Float(finished) / Float(total) : 0
+        progressLock.unlock()
+        // Never move backwards, even when a later file adds its size to the total.
+        shownFractionLock.lock()
+        shownFraction = max(shownFraction, bytesFraction.map { max($0, itemsFraction) } ?? itemsFraction)
+        let fraction = shownFraction
+        shownFractionLock.unlock()
+        updateProgressOverlay(text: progressMessage(completed: finished, total: total), fraction: fraction)
+    }
+
+    private func itemFinished() {
+        progressLock.lock()
+        finishedItems += 1
+        progressLock.unlock()
+        refreshProgressOverlay()
+    }
+
+    // Called by copyFile: `total` bytes are about to be copied.
+    private func copyStarted(total: Int64) {
+        progressLock.lock()
+        totalBytes += total
+        progressLock.unlock()
+    }
+
+    // Called by copyFile with the bytes copied since the last call.
+    private func copyAdvanced(by delta: Int64) {
+        guard delta > 0 else { return }
+        progressLock.lock()
+        copiedBytes += delta
+        progressLock.unlock()
+        refreshProgressOverlay()
+    }
+
+    // Safe to call from any queue.
+    private func store(_ file: SharingFile?, at index: Int) {
+        resultsLock.lock()
+        defer { resultsLock.unlock() }
+        results[index] = file
+    }
+
+    private func markLoadError() {
+        resultsLock.lock()
+        defer { resultsLock.unlock() }
+        hadLoadError = true
+    }
+
+    // Loads one attachment and reports the resulting file (nil when it can't be
+    // read or isn't supported). A failing attachment never blocks the others.
+    private func loadAttachment(_ provider: NSItemProvider, completion: @escaping (SharingFile?) -> Void) {
+        // Use loadFileRepresentation for images so that Photos-library assets and transient
+        // screenshot files (e.g. freshly taken screenshots on iOS 16+) are
+        // materialised to a readable file:// URL before we try to copy them.
+        // loadItem can return a ph:// or other non-file URL that FileManager
+        // cannot copy. The copy must happen inside the handler: the system
+        // deletes the temporary file as soon as it returns.
+        if provider.isImage {
+            provider.loadFileRepresentation(forTypeIdentifier: UType.image) { [weak self] url, error in
+                guard let self = self else { completion(nil); return }
+                if let error = error { self.log("image load error: \(error)"); self.markLoadError() }
+                completion(url.flatMap { self.handleImageItem(url: $0) })
+            }
+            return
+        }
+
+        if provider.isMovie {
+            loadItem(provider, type: UType.movie, completion: completion) { self.handleVideoItem(data: $0) }
+            return
+        }
+
+        if provider.isFile {
+            loadItem(provider, type: UType.fileURL, completion: completion) { self.handleFileItem(data: $0) }
+            return
+        }
+
+        if provider.isURL {
+            loadItem(provider, type: UType.url, completion: completion) { self.handleUrlItem(data: $0) }
+            return
+        }
+
+        if provider.isText {
+            let id = provider.hasItemConformingToTypeIdentifier(UType.plainText) ? UType.plainText : UType.text
+            loadItem(provider, type: id, completion: completion) { self.handleTextItem(data: $0) }
+            return
+        }
+
+        if provider.isData {
+            loadItem(provider, type: UType.data, completion: completion) { self.handleFileItem(data: $0) }
+            return
+        }
+
+        if provider.isItem {
+            loadItem(provider, type: UType.item, completion: completion) { self.handleFileItem(data: $0) }
+            return
+        }
+
+        // Unknown type: skip it
+        log("Unknown provider type: \(provider.registeredTypeIdentifiers)")
+        completion(nil)
+    }
+
+    private func loadItem(_ provider: NSItemProvider,
+                          type: String,
+                          completion: @escaping (SharingFile?) -> Void,
+                          handler: @escaping (NSSecureCoding?) -> SharingFile?) {
+        provider.loadItem(forTypeIdentifier: type, options: nil) { [weak self] data, error in
+            if let error = error {
+                self?.log("loadItem(\(type)) error: \(error)")
+                self?.markLoadError()
+                completion(nil)
+                return
+            }
+            completion(handler(data))
+        }
+    }
+
+    // MARK: - Individual handlers (each returns the shared file, or nil on failure)
+    private func handleTextItem(data: NSSecureCoding?) -> SharingFile? {
         if let s = data as? String {
-            sharedMedia.append(SharingFile(value: s, thumbnail: nil, duration: nil, type: .text))
+            return SharingFile(value: s, thumbnail: nil, duration: nil, type: .text)
         } else if let url = data as? URL {
-            sharedMedia.append(SharingFile(value: url.absoluteString, thumbnail: nil, duration: nil, type: .url))
-        }
-        
-    }
-    
-    private func handleUrlItem(data: NSSecureCoding?, index: Int, total: Int) {
-        if let url = data as? URL {
-            sharedMedia.append(SharingFile(value: url.absoluteString, thumbnail: nil, duration: nil, type: .url))
-        } else if let s = data as? String {
-            sharedMedia.append(SharingFile(value: s, thumbnail: nil, duration: nil, type: .text))
-        }
-        
-    }
-    
-    private func handleImageItem(data: NSSecureCoding?, index: Int, total: Int) {
-        // data can be URL, UIImage, or Data
-        if let url = data as? URL {
-            let filename = getFileName(from: url, type: .image)
-            if let dst = containerURL()?.appendingPathComponent(filename) {
-                if copyFile(at: url, to: dst) {
-                    sharedMedia.append(SharingFile(value: dst.absoluteString, mimeType: url.mimeType(), thumbnail: nil, duration: nil, type: .image))
-                }
-            }
-        } else if let img = data as? UIImage {
-            if let saved = writeTempImage(img) {
-                sharedMedia.append(saved)
-            }
-        } else if let raw = data as? Data, let img = UIImage(data: raw) {
-            if let saved = writeTempImage(img) {
-                sharedMedia.append(saved)
-            }
-        }
-        
-    }
-    
-    private func handleVideoItem(data: NSSecureCoding?, index: Int, total: Int) {
-        if let url = data as? URL {
-            let filename = getFileName(from: url, type: .video)
-            if let dst = containerURL()?.appendingPathComponent(filename) {
-                if copyFile(at: url, to: dst) {
-                    if let m = getSharedMediaFile(forVideo: dst) {
-                        sharedMedia.append(m)
-                    }
-                }
-            }
-        }
-        
-    }
-    
-    private func handleFileItem(data: NSSecureCoding?, index: Int, total: Int) {
-        if let url = data as? URL {
-            let filename = getFileName(from: url, type: .file)
-            if let dst = containerURL()?.appendingPathComponent(filename) {
-                if copyFile(at: url, to: dst) {
-                    sharedMedia.append(SharingFile(value: dst.absoluteString, mimeType: url.mimeType(), thumbnail: nil, duration: nil, type: .file))
-                }
-            }
-        }
-        else if let raw = data as? Data {
-            let filename = "File_\(UUID().uuidString)"
-            if let dst = containerURL()?.appendingPathComponent(filename) {
-                do {
-                    try raw.write(to: dst)
-                    sharedMedia.append(SharingFile(value: dst.absoluteString, mimeType: "application/octet-stream", thumbnail: nil, duration: nil, type: .file))
-                } catch {}
-            }
-        }
-        
-        
-    }
-    
-    // MARK: - Helpers: write temp image
-    private func writeTempImage(_ image: UIImage) -> SharingFile? {
-        guard let container = containerURL() else { return nil }
-        let tempName = "TempImage_\(UUID().uuidString).png"
-        let dst = container.appendingPathComponent(tempName)
-        do {
-            if let d = image.pngData() {
-                try d.write(to: dst)
-                let decoded = dst.absoluteString.removingPercentEncoding ?? dst.absoluteString
-                return SharingFile(value: decoded, mimeType: "image/png", thumbnail: nil, duration: nil, type: .image)
-            }
-        } catch {
-            log("writeTempImage error: \(error)")
+            return SharingFile(value: url.absoluteString, thumbnail: nil, duration: nil, type: .url)
         }
         return nil
     }
-    
-    
+
+    private func handleUrlItem(data: NSSecureCoding?) -> SharingFile? {
+        if let url = data as? URL {
+            return SharingFile(value: url.absoluteString, thumbnail: nil, duration: nil, type: .url)
+        } else if let s = data as? String {
+            return SharingFile(value: s, thumbnail: nil, duration: nil, type: .text)
+        }
+        return nil
+    }
+
+    private func handleImageItem(url: URL) -> SharingFile? {
+        guard let dst = destinationURL(for: getFileName(from: url, type: .image)),
+              copyFile(at: url, to: dst) else { return nil }
+        return SharingFile(value: dst.absoluteString, mimeType: url.mimeType(), thumbnail: nil, duration: nil, type: .image)
+    }
+
+    private func handleVideoItem(data: NSSecureCoding?) -> SharingFile? {
+        guard let url = data as? URL,
+              let dst = destinationURL(for: getFileName(from: url, type: .video)),
+              copyFile(at: url, to: dst) else { return nil }
+        return getSharedMediaFile(forVideo: dst)
+    }
+
+    private func handleFileItem(data: NSSecureCoding?) -> SharingFile? {
+        if let url = data as? URL {
+            guard let dst = destinationURL(for: getFileName(from: url, type: .file)),
+                  copyFile(at: url, to: dst) else { return nil }
+            return SharingFile(value: dst.absoluteString, mimeType: url.mimeType(), thumbnail: nil, duration: nil, type: .file)
+        } else if let raw = data as? Data {
+            guard let dst = destinationURL(for: "File_\(UUID().uuidString)") else { return nil }
+            do {
+                try raw.write(to: dst)
+                return SharingFile(value: dst.absoluteString, mimeType: "application/octet-stream", thumbnail: nil, duration: nil, type: .file)
+            } catch {
+                log("handleFileItem write error: \(error)")
+            }
+        }
+        return nil
+    }
+
     private func saveAndRedirect(message: String? = nil) {
         let ud = UserDefaults(suiteName: appGroupId)
         log("saveAndRedirect: appGroupId=\(appGroupId) ud=\(ud != nil ? "ok" : "NIL — App Group container unreachable")")
@@ -364,23 +451,13 @@ open class FSIShareViewController: SLComposeServiceViewController {
         guard let url = URL(string: encoded) else { completeAndExit(); return }
         log("redirectToHostApp: url=\(url.absoluteString)")
 
-        // On iOS 18+ the undocumented openURL: responder-chain hack no longer works
-        // inside Share Extensions because UIApplication is not reachable from the
-        // extension's responder chain. Use the documented NSExtensionContext API instead.
         if #available(iOS 18.0, *) {
-            // Wait for the open(url:) handoff to actually be accepted by the system
-            // before tearing down the extension via completeRequest. Calling
-            // completeRequest immediately (fire-and-forget) races the async open
-            // request: if the extension process is torn down first, the request to
-            // launch the host app can be silently dropped, which shows up as the
-            // host app flashing open and then bouncing straight back.
-            extensionContext?.open(url, completionHandler: { [weak self] success in
-                self?.log("redirectToHostApp: open(url:) success=\(success)")
-                self?.extensionContext?.completeRequest(returningItems: [], completionHandler: nil)
-            })
+            // iOS 18+: the old openURL: selector is a no-op and Share Extensions are not
+            // supported callers of NSExtensionContext.open(_:), so try both, in this order,
+            // and tell the user if neither works. Every attempt is written to the debug log.
+            openHostAppWithFallbacks(url)
         } else {
-            // Earlier iOS versions don't expose extensionContext?.open(_:completionHandler:),
-            // so we fall back to walking the responder chain to find an object that
+            // Earlier iOS versions: walk the responder chain to find an object that
             // responds to openURL: (typically UIApplication) and invoke it directly.
             let sel = sel_registerName("openURL:")
             var responder: UIResponder? = self
@@ -391,7 +468,85 @@ open class FSIShareViewController: SLComposeServiceViewController {
             extensionContext?.completeRequest(returningItems: [], completionHandler: nil)
         }
     }
-    
+
+    // Completes the share sheet once: closes it when the host app was opened, otherwise tells
+    // the user the content is saved. Main thread only.
+    private func finishRedirect(opened: Bool) {
+        guard !redirectFinished else { return }
+        redirectFinished = true
+        if opened {
+            completeAndExit()
+        } else {
+            log("redirectToHostApp: host app was not opened; content stays in the App Group")
+            hideProgressOverlay()
+            hostAppDidNotOpen()
+        }
+    }
+
+    @available(iOS 18.0, *)
+    private func openHostAppWithFallbacks(_ url: URL) {
+        // Safety net: some iOS versions never call the completion handler.
+        DispatchQueue.main.asyncAfter(deadline: .now() + 3) { [weak self] in
+            guard let self = self, !self.redirectFinished else { return }
+            self.log("redirectToHostApp: no answer from the system after 3s")
+            self.finishRedirect(opened: false)
+        }
+
+        // 1) UIApplication.open(_:options:completionHandler:) found via the responder chain.
+        openViaResponderChain(url) { [weak self] handled, success in
+            DispatchQueue.main.async {
+                guard let self = self else { return }
+                self.log("redirectToHostApp: responder-chain open handled=\(handled) success=\(success)")
+                if handled && success {
+                    self.finishRedirect(opened: true)
+                    return
+                }
+                // 2) NSExtensionContext.open(_:), accepted by some extension types.
+                self.extensionContext?.open(url, completionHandler: { [weak self] ok in
+                    DispatchQueue.main.async {
+                        self?.log("redirectToHostApp: extensionContext.open success=\(ok)")
+                        self?.finishRedirect(opened: ok)
+                    }
+                })
+            }
+        }
+    }
+
+    // UIApplication.shared is unavailable to extensions at compile time, but the process still
+    // has a UIApplication. Find it, then call the public open(_:options:completionHandler:)
+    // through its method implementation so the real completion result is reported.
+    // `handled` is false when no UIApplication was reachable.
+    private func openViaResponderChain(_ url: URL, completion: @escaping (_ handled: Bool, _ success: Bool) -> Void) {
+        guard usesResponderChainOpen else { completion(false, false); return }
+
+        var application: UIApplication?
+        var responder: UIResponder? = self
+        while let current = responder, application == nil {
+            application = current as? UIApplication
+            responder = current.next
+        }
+        if application == nil {
+            // Not in the responder chain: ask UIApplication for its shared instance.
+            let shared = NSSelectorFromString("sharedApplication")
+            if UIApplication.responds(to: shared) {
+                application = UIApplication.perform(shared)?.takeUnretainedValue() as? UIApplication
+            }
+        }
+        let selector = NSSelectorFromString("openURL:options:completionHandler:")
+        guard let app = application,
+              let method = class_getInstanceMethod(type(of: app), selector) else {
+            completion(false, false)
+            return
+        }
+
+        typealias OpenFunction = @convention(c) (AnyObject, Selector, NSURL, NSDictionary,
+                                                 (@convention(block) (Bool) -> Void)?) -> Void
+        let open = unsafeBitCast(method_getImplementation(method), to: OpenFunction.self)
+        open(app, selector, url as NSURL, [:] as NSDictionary, { success in
+            completion(true, success)
+        })
+    }
+
     // MARK: - File / thumbnail / metadata helpers
     func getExtension(from url: URL, type: SharingFileType) -> String {
         let parts = url.lastPathComponent.components(separatedBy: ".")
@@ -408,13 +563,13 @@ open class FSIShareViewController: SLComposeServiceViewController {
         }
         return ex ?? "bin"
     }
-    
+
     func getFileName(from url: URL, type: SharingFileType) -> String {
         var name = url.lastPathComponent
         if name.isEmpty { name = UUID().uuidString + "." + getExtension(from: url, type: type) }
         return name
     }
-    
+
     func copyFile(at srcURL: URL, to dstURL: URL) -> Bool {
         guard srcURL.isFileURL else {
             log("copyFile error: srcURL is not a file URL: \(srcURL)")
@@ -443,7 +598,30 @@ open class FSIShareViewController: SLComposeServiceViewController {
             }
             do {
                 if FileManager.default.fileExists(atPath: dstURL.path) { try FileManager.default.removeItem(at: dstURL) }
+                let size = (try? coordinatedURL.resourceValues(forKeys: [.fileSizeKey]).fileSize).flatMap { $0 }.map(Int64.init) ?? 0
+                // The copy itself is untouched; a timer only watches how big the copy has grown
+                // so the overlay can show a progress bar.
+                var reported: Int64 = 0
+                var timer: DispatchSourceTimer?
+                if size > 0 {
+                    copyStarted(total: size)
+                    let t = DispatchSource.makeTimerSource(queue: DispatchQueue.global(qos: .utility))
+                    t.schedule(deadline: .now() + 0.2, repeating: 0.2)
+                    t.setEventHandler { [weak self] in
+                        let now = (try? FileManager.default.attributesOfItem(atPath: dstURL.path)[.size] as? NSNumber)
+                            .flatMap { $0 }?.int64Value ?? 0
+                        let capped = min(now, size)
+                        if capped > reported {
+                            self?.copyAdvanced(by: capped - reported)
+                            reported = capped
+                        }
+                    }
+                    t.resume()
+                    timer = t
+                }
+                defer { timer?.cancel() }
                 try FileManager.default.copyItem(at: coordinatedURL, to: dstURL)
+                if size > reported { copyAdvanced(by: size - reported) }
                 success = true
             } catch {
                 log("copyFile error copying from \(coordinatedURL.path) to \(dstURL.path): \(error)")
@@ -455,75 +633,87 @@ open class FSIShareViewController: SLComposeServiceViewController {
         }
         return success
     }
-    
+
     private func getSharedMediaFile(forVideo: URL) -> SharingFile? {
         let asset = AVAsset(url: forVideo)
-        let duration = (CMTimeGetSeconds(asset.duration) * 1000).rounded()
-        let thumbnailPath = getThumbnailPath(for: forVideo)
-        
-        if FileManager.default.fileExists(atPath: thumbnailPath.path) {
-            return SharingFile(value: forVideo.absoluteString, mimeType: forVideo.mimeType(), thumbnail: thumbnailPath.absoluteString, duration: Int(duration), type: .video)
-        }
-        
+        // An unreadable / indefinite video reports a NaN duration, which would trap in Int().
+        let seconds = CMTimeGetSeconds(asset.duration)
+        let durationMs = seconds.isFinite ? Int((seconds * 1000).rounded()) : 0
+        let mime = forVideo.mimeType()
+
+        // The thumbnail lives next to the video, inside its own unique folder.
+        let thumbnailPath = forVideo.deletingPathExtension().appendingPathExtension("jpg")
+
         let gen = AVAssetImageGenerator(asset: asset)
         gen.appliesPreferredTrackTransform = true
         gen.maximumSize = CGSize(width: 360, height: 360)
-        
+
         // Use first second or zero
-        let time = CMTime(seconds: min(1.0, CMTimeGetSeconds(asset.duration)), preferredTimescale: 600)
+        let time = CMTime(seconds: seconds.isFinite ? min(1.0, seconds) : 0, preferredTimescale: 600)
         do {
             let cg = try gen.copyCGImage(at: time, actualTime: nil)
             if let data = UIImage(cgImage: cg).jpegData(compressionQuality: 0.8) {
                 try data.write(to: thumbnailPath)
-                return SharingFile(value: forVideo.absoluteString, mimeType: forVideo.mimeType(), thumbnail: thumbnailPath.absoluteString, duration: Int(duration), type: .video)
+                return SharingFile(value: forVideo.absoluteString, mimeType: mime, thumbnail: thumbnailPath.absoluteString, duration: durationMs, type: .video)
             }
         } catch {
             log("getSharedMediaFile thumbnail error: \(error)")
         }
-        
+
         // fallback
-        return SharingFile(value: forVideo.absoluteString, mimeType: forVideo.mimeType(), thumbnail: nil, duration: Int(duration), type: .video)
+        return SharingFile(value: forVideo.absoluteString, mimeType: mime, thumbnail: nil, duration: durationMs, type: .video)
     }
-    
-    private func getThumbnailPath(for url: URL) -> URL {
-        guard let container = containerURL() else { fatalError("App group not configured or missing") }
-        let fileName = Data(url.lastPathComponent.utf8).base64EncodedString().replacingOccurrences(of: "=", with: "")
-        return container.appendingPathComponent("\(fileName).jpg")
-    }
-    
+
     private func containerURL() -> URL? {
         FileManager.default.containerURL(forSecurityApplicationGroupIdentifier: appGroupId)
     }
-    
+
+    // Returns <container>/FSIShares/<uuid>/<name> and creates the folder.
+    private func destinationURL(for name: String) -> URL? {
+        guard let root = containerURL() else {
+            log("destinationURL: App Group container unreachable (appGroupId=\(appGroupId))")
+            return nil
+        }
+        let dir = root
+            .appendingPathComponent(shareFolderName, isDirectory: true)
+            .appendingPathComponent(UUID().uuidString, isDirectory: true)
+        do {
+            try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        } catch {
+            log("destinationURL: could not create \(dir.path): \(error)")
+            return nil
+        }
+        return dir.appendingPathComponent(name)
+    }
+
+    private func removeStaleShares() {
+        guard let root = containerURL()?.appendingPathComponent(shareFolderName, isDirectory: true),
+              let entries = try? FileManager.default.contentsOfDirectory(
+                at: root, includingPropertiesForKeys: [.contentModificationDateKey]) else { return }
+        let cutoff = Date().addingTimeInterval(-staleShareAge)
+        for entry in entries {
+            if let modified = (try? entry.resourceValues(forKeys: [.contentModificationDateKey]))?.contentModificationDate,
+               modified < cutoff {
+                try? FileManager.default.removeItem(at: entry)
+            }
+        }
+    }
+
     private func completeAndExit() {
         extensionContext?.completeRequest(returningItems: [], completionHandler: nil)
     }
-    
-    private func dismissWithError() {
+
+    // Must run on the main thread. The request is completed only after the user
+    // dismisses the alert; completing it right away would tear the alert down.
+    private func showErrorAndExit() {
         log("[ERROR] Error loading data!")
         let alert = UIAlertController(title: "Error", message: "Error loading data", preferredStyle: .alert)
-        alert.addAction(UIAlertAction(title: "OK", style: .cancel) { _ in self.dismiss(animated: true, completion: nil) })
+        alert.addAction(UIAlertAction(title: "OK", style: .cancel) { [weak self] _ in
+            self?.completeAndExit()
+        })
         present(alert, animated: true, completion: nil)
-        extensionContext?.completeRequest(returningItems: [], completionHandler: nil)
     }
-    
-    private func writeTempFile(_ image: UIImage, to dstURL: URL) -> Bool {
-        do {
-            if FileManager.default.fileExists(atPath: dstURL.path) { try FileManager.default.removeItem(at: dstURL) }
-            let pngData = image.pngData()
-            try pngData?.write(to: dstURL)
-            return true
-        } catch (let error) {
-            log("writeTempFile error: \(error)")
-            return false
-        }
-    }
-    
-    private func saveToUserDefaults(data: [SharingFile]) {
-        let ud = UserDefaults(suiteName: appGroupId)
-        if let enc = try? JSONEncoder().encode(data) { ud?.set(enc, forKey: kUserDefaultsKey); ud?.synchronize() }
-    }
-    
+
     // MARK: - Logging
     private func log(_ s: String) {
         if debugLogs { print("[FSIShareVC] \(s)") }
@@ -557,10 +747,6 @@ extension NSItemProvider {
     var isData:Bool { return hasItemConformingToTypeIdentifier(UType.data) }
     var isItem: Bool { hasItemConformingToTypeIdentifier(UType.item) }
 
-}
-
-extension Array {
-    subscript(safe index: UInt) -> Element? { return Int(index) < count ? self[Int(index)] : nil }
 }
 
 

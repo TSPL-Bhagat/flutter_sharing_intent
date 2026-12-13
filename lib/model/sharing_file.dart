@@ -33,12 +33,20 @@ class SharedFile {
   SharedFile.fromJson(Map<String, dynamic> json)
     : value = json['value'] ?? json['path'],
       thumbnail = json['thumbnail'],
-      duration = json['duration'],
-      type = json['type'] is int
-          ? SharedMediaType.values[json['type']]
-          : SharedMediaType.OTHER,
+      duration = (json['duration'] as num?)?.toInt(),
+      type = _typeFromIndex(json['type']),
       mimeType = json['mimeType'],
       message = json['message'];
+
+  /// Maps the native type index to [SharedMediaType]. An unknown or missing
+  /// index (e.g. a newer native side) becomes [SharedMediaType.OTHER] instead
+  /// of throwing a [RangeError].
+  static SharedMediaType _typeFromIndex(Object? index) {
+    if (index is int && index >= 0 && index < SharedMediaType.values.length) {
+      return SharedMediaType.values[index];
+    }
+    return SharedMediaType.OTHER;
+  }
 
   Map<String, dynamic> toMap() {
     return {

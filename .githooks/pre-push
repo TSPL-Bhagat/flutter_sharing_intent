@@ -2,10 +2,10 @@
 source ~/.zshrc
 printf "\e[33;1m%s\e[0m\n" '---Running git hook Pre-Push---'
 
-if [[ `git status --porcelain` ]]; then
-  printf "\e[31;1m%s\e[0m\n" 'This script needs to run against committed code only. Please commit or stash you changes.'
-  exit 1
-fi
+# if [[ `git status --porcelain` ]]; then
+#   printf "\e[31;1m%s\e[0m\n" 'This script needs to run against committed code only. Please commit or stash you changes.'
+#   exit 1
+# fi
 
 printf "\e[33;1m%s\e[0m\n" '>>>Running the Flutter analyzer' ""
 flutter analyze

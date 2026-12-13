@@ -4,8 +4,8 @@ version: 2.1.0
 homepage: https://github.com/bhagat-techind/flutter_sharing_intent
 
 environment:
-  sdk: ">=3.10.0 <4.0.0"
-  flutter: ">=3.38.0"
+  sdk: ^3.11.0
+  flutter: ">=3.41.0"
 
 dependencies:
   flutter:
