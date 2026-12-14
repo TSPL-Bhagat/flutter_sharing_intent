@@ -14,3 +14,6 @@ build/
 /synthesis_base.patch
 /bin/cache/
 /tool/
+
+# The demo APK is not part of the package
+/dist/

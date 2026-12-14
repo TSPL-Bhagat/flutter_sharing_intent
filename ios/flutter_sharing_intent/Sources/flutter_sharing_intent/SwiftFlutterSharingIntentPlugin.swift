@@ -25,7 +25,14 @@ public class SwiftFlutterSharingIntentPlugin: NSObject, FlutterStreamHandler, Fl
         chargingChannelMedia.setStreamHandler(instance)
 
 
-        registrar.addApplicationDelegate(instance)
+        // `addApplicationDelegate` is marked unavailable to app extensions, and the Share Extension
+        // target links this plugin too. Calling it by selector keeps the module compiling when the
+        // extension uses "Require Only App-Extension-Safe API = YES". (The plugin is never registered
+        // inside the extension itself; this only has to compile there.)
+        let addDelegate = NSSelectorFromString("addApplicationDelegate:")
+        if (registrar as AnyObject).responds(to: addDelegate) {
+            _ = (registrar as AnyObject).perform(addDelegate, with: instance)
+        }
         // addSceneDelegate is part of FlutterPluginRegistrar (requires Flutter >=3.3.0 with UIScene support on iOS 13+)
         registrar.addSceneDelegate(instance)
     }
@@ -86,7 +93,8 @@ public class SwiftFlutterSharingIntentPlugin: NSObject, FlutterStreamHandler, Fl
     }
 
     private static func topViewController() -> UIViewController? {
-        let keyWindow = UIApplication.shared.connectedScenes
+        // `UIApplication.shared` is unavailable to extensions at compile time (see `register`).
+        let keyWindow = fsiSharedApplication()?.connectedScenes
             .compactMap { $0 as? UIWindowScene }
             .flatMap { $0.windows }
             .first { $0.isKeyWindow }
@@ -330,7 +338,7 @@ public class SwiftFlutterSharingIntentPlugin: NSObject, FlutterStreamHandler, Fl
 
         let mime = target.mimeType()
         return SharingFile(value: target.absoluteString, mimeType: mime, thumbnail: nil, duration: nil,
-                           type: Self.sharingType(for: target, mime: mime))
+                           type: Self.sharingType(for: target, mime: mime), isViewAction: true)
     }
 
     private static func sharingType(for url: URL, mime: String) -> SharingFileType {
@@ -404,4 +412,10 @@ public class SwiftFlutterSharingIntentPlugin: NSObject, FlutterStreamHandler, Fl
     }
 }
 
-
+/// The running `UIApplication`, found by selector so this file also compiles for app extensions,
+/// where `UIApplication.shared` is marked unavailable.
+func fsiSharedApplication() -> UIApplication? {
+    let selector = NSSelectorFromString("sharedApplication")
+    guard UIApplication.responds(to: selector) else { return nil }
+    return UIApplication.perform(selector)?.takeUnretainedValue() as? UIApplication
+}

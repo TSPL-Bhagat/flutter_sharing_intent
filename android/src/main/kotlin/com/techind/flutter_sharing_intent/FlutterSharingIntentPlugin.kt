@@ -33,6 +33,11 @@ private const val EVENTS_CHANNEL_MEDIA = "flutter_sharing_intent/events-sharing"
 // change), so without this marker the same share would be delivered again.
 private const val EXTRA_CONSUMED = "com.techind.flutter_sharing_intent.CONSUMED"
 
+// Saved with the activity state: which share this activity already delivered. If Android kills
+// the app process and later restores the activity, it hands back the ORIGINAL launch intent
+// (without EXTRA_CONSUMED), which would be delivered a second time, before the new share.
+private const val STATE_CONSUMED_HASH = "com.techind.flutter_sharing_intent.CONSUMED_HASH"
+
 /**
  **  Author - Bhagat Singh
  **  Contact - https://www.linkedin.com/in/bhagat-singh-79496a14b/
@@ -42,11 +47,17 @@ private const val EXTRA_CONSUMED = "com.techind.flutter_sharing_intent.CONSUMED"
 
 class FlutterSharingIntentPlugin: FlutterPlugin, ActivityAware, MethodCallHandler,
   EventChannel.StreamHandler,
-  PluginRegistry.NewIntentListener {
+  PluginRegistry.NewIntentListener,
+  ActivityPluginBinding.OnSaveInstanceStateListener {
   private var TAG:String = javaClass.name
 
   /** To store initial & latest value when app is opened from background **/
   private var initialSharing: JSONArray? = null
+
+  // Signature of the share this activity last delivered (saved with the activity state), and the
+  // one found in the restored state, if any. See STATE_CONSUMED_HASH.
+  private var lastConsumedHash: Int? = null
+  private var restoredConsumedHash: Int? = null
   private var latestSharing: JSONArray? = null
 
   // The launch intent is processed on a background thread (copying a large video
@@ -197,7 +208,18 @@ class FlutterSharingIntentPlugin: FlutterPlugin, ActivityAware, MethodCallHandle
       // Everything that touches the (cheap) intent extras is read here on the
       // calling thread; only the file work is moved to the background.
       val request = parser.read(intent) ?: return
-      if (isDuplicate(intent, request.uris, request.texts)) return
+      val signature = signatureOf(intent, request.uris, request.texts)
+      val restored = if (initial) restoredConsumedHash else null
+      if (initial) restoredConsumedHash = null
+      if (restored == signature) {
+        // The activity was restored after the process was killed and this is the share it
+        // already delivered before: not a new share.
+        Log.d(TAG, "handleIntent: restored launch intent was already delivered, ignored")
+        intent.putExtra(EXTRA_CONSUMED, true)
+        return
+      }
+      if (isDuplicate(signature)) return
+      lastConsumedHash = signature
       val pool = executor ?: return
       val target = parser.resolveTarget(intent, binding?.activity?.componentName)
 
@@ -232,8 +254,10 @@ class FlutterSharingIntentPlugin: FlutterPlugin, ActivityAware, MethodCallHandle
   }
 
   // Skip duplicate intents delivered within 500ms — seen on Samsung and some other OEM devices.
-  private fun isDuplicate(intent: Intent, uris: List<Uri>, texts: List<String>): Boolean {
-    val hash = Objects.hash(intent.action, intent.type, intent.dataString, texts, uris.map { it.toString() })
+  private fun signatureOf(intent: Intent, uris: List<Uri>, texts: List<String>): Int =
+    Objects.hash(intent.action, intent.type, intent.dataString, texts, uris.map { it.toString() })
+
+  private fun isDuplicate(hash: Int): Boolean {
     val now = System.currentTimeMillis()
     if (hash == lastIntentHash && (now - lastIntentTime) < 500L) {
       Log.d(TAG, "handleIntent: duplicate intent ignored (hash=$hash)")
@@ -321,21 +345,37 @@ class FlutterSharingIntentPlugin: FlutterPlugin, ActivityAware, MethodCallHandle
   override fun onAttachedToActivity(binding: ActivityPluginBinding) {
     this.binding = binding
     binding.addOnNewIntentListener(this)
-    binding.activity.intent?.let { handleIntent(it, true) }
+    binding.addOnSaveStateListener(this)
+    // Handled one main-loop turn later: Flutter restores the saved activity state right after
+    // attaching, and that tells us whether this launch intent was already delivered.
+    binding.activity.intent?.let { launch -> mainHandler.post { if (!detached) handleIntent(launch, true) } }
+  }
+
+  override fun onSaveInstanceState(bundle: Bundle) {
+    lastConsumedHash?.let { bundle.putInt(STATE_CONSUMED_HASH, it) }
+  }
+
+  override fun onRestoreInstanceState(bundle: Bundle?) {
+    restoredConsumedHash = if (bundle != null && bundle.containsKey(STATE_CONSUMED_HASH)) {
+      bundle.getInt(STATE_CONSUMED_HASH)
+    } else null
   }
 
   override fun onDetachedFromActivityForConfigChanges() {
     binding?.removeOnNewIntentListener(this)
+    binding?.removeOnSaveStateListener(this)
     binding = null
   }
 
   override fun onReattachedToActivityForConfigChanges(binding: ActivityPluginBinding) {
     this.binding = binding
     binding.addOnNewIntentListener(this)
+    binding.addOnSaveStateListener(this)
   }
 
   override fun onDetachedFromActivity() {
     binding?.removeOnNewIntentListener(this)
+    binding?.removeOnSaveStateListener(this)
     binding = null
   }
 

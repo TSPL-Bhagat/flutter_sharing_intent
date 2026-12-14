@@ -1,5 +1,5 @@
 // FSIShareViewController.swift
-// Merged, optimized controller: uses RSI architecture with all FSI features preserved
+// Merged, optimized controller with all FSI features preserved
 // Uses model name `SharingFile` (same fields as SharedMediaFile) where `value` = path
 
 import AVFoundation
@@ -45,8 +45,16 @@ func fsiAppGroupId() -> String {
 @available(swift, introduced: 5.0)
 open class FSIShareViewController: SLComposeServiceViewController {
     // MARK: - Config
-    private(set) var hostAppBundleIdentifier: String = ""
-    private(set) var appGroupId: String = ""
+    // Public so a subclass (or the host's own code in the extension) can read where the shared
+    // files are stored.
+    public private(set) var hostAppBundleIdentifier: String = ""
+    public private(set) var appGroupId: String = ""
+
+    /// The App Group container the shared files are copied into (`<container>/FSIShares/<uuid>/`),
+    /// or nil when the App Group is not configured.
+    public var sharedContainerURL: URL? {
+        FileManager.default.containerURL(forSecurityApplicationGroupIdentifier: appGroupId)
+    }
 
     // Every shared file is copied into <App Group>/FSIShares/<uuid>/<name>.
     // A folder per file means two files with the same name can never overwrite
@@ -88,6 +96,26 @@ open class FSIShareViewController: SLComposeServiceViewController {
     open override func viewDidLoad() {
         super.viewDidLoad()
         loadIds()
+    }
+
+    // The share sheet normally shows the compose card (text field, "Post" button) while the
+    // attachments are processed, which flashes for a moment before the app opens. When the
+    // extension redirects automatically there is nothing for the user to type, so the card is kept
+    // invisible; the "Preparing…" overlay (long copies) or an error alert make it visible again.
+    // Override to return false to always show the compose card.
+    open var hidesComposeSheet: Bool {
+        return shouldAutoRedirect()
+    }
+
+    open override func viewWillAppear(_ animated: Bool) {
+        super.viewWillAppear(animated)
+        if hidesComposeSheet { setComposeSheetVisible(false) }
+    }
+
+    private func setComposeSheetVisible(_ visible: Bool) {
+        let alpha: CGFloat = visible ? 1 : 0
+        view.alpha = alpha
+        navigationController?.view.alpha = alpha
     }
 
     open override func isContentValid() -> Bool {
@@ -146,6 +174,7 @@ open class FSIShareViewController: SLComposeServiceViewController {
     // Called when the host app could not be opened automatically. The default tells the user
     // where their content went and closes the share sheet when they tap OK.
     open func hostAppDidNotOpen() {
+        setComposeSheetVisible(true)
         let alert = UIAlertController(title: nil, message: hostAppNotOpenedMessage, preferredStyle: .alert)
         alert.addAction(UIAlertAction(title: "OK", style: .default) { [weak self] _ in
             self?.completeAndExit()
@@ -164,7 +193,9 @@ open class FSIShareViewController: SLComposeServiceViewController {
             }
             self.completeAndExit()
         } else {
-            self.saveAndRedirect()
+            // Text the user typed in the compose box travels with the files (SharedFile.message).
+            let typed = self.contentText?.trimmingCharacters(in: .whitespacesAndNewlines)
+            self.saveAndRedirect(message: (typed?.isEmpty == false) ? typed : nil)
         }
     }
 
@@ -237,6 +268,7 @@ open class FSIShareViewController: SLComposeServiceViewController {
                     self.saveAndRedirect()
                 } else {
                     self.hideProgressOverlay()
+                    self.setComposeSheetVisible(true)
                 }
             } else if self.hadLoadError {
                 self.hideProgressOverlay()
@@ -259,6 +291,8 @@ open class FSIShareViewController: SLComposeServiceViewController {
             let done = self.totalItems > 0 && self.finishedItems >= self.totalItems
             self.progressLock.unlock()
             if done { return }   // already finished: nothing to show
+            // A long copy: show the card again so the progress overlay is visible.
+            self.setComposeSheetVisible(true)
             let overlay = FSIProgressView(frame: self.view.bounds)
             self.view.addSubview(overlay)
             self.progressView = overlay
@@ -381,6 +415,13 @@ open class FSIShareViewController: SLComposeServiceViewController {
 
         if provider.isURL {
             loadItem(provider, type: UType.url, completion: completion) { self.handleUrlItem(data: $0) }
+            return
+        }
+
+        // A provider can offer a file type AND plain text for the same item (Acrobat's "Send a copy"
+        // offers com.adobe.pdf next to a text description). The real file wins over the text.
+        if let binaryType = provider.binaryTypeIdentifier {
+            loadItem(provider, type: binaryType, completion: completion) { self.handleFileItem(data: $0, provider: provider) }
             return
         }
 
@@ -840,6 +881,7 @@ open class FSIShareViewController: SLComposeServiceViewController {
     // dismisses the alert; completing it right away would tear the alert down.
     private func showErrorAndExit() {
         log("[ERROR] Error loading data!")
+        setComposeSheetVisible(true)
         let alert = UIAlertController(title: "Error", message: "Error loading data", preferredStyle: .alert)
         alert.addAction(UIAlertAction(title: "OK", style: .cancel) { [weak self] _ in
             self?.completeAndExit()
@@ -881,6 +923,24 @@ extension NSItemProvider {
     var isData:Bool { return hasItemConformingToTypeIdentifier(UType.data) }
     var isItem: Bool { hasItemConformingToTypeIdentifier(UType.item) }
 
+    /// The first registered type that is a real document: a PDF, an office file, an archive. It is
+    /// data, but not text, a link or an image / movie / contact (those have their own branches).
+    /// Generic helper types senders register next to plain text (such as an attributed string)
+    /// do not count, so a normal text share stays text. nil when there is none.
+    var binaryTypeIdentifier: String? {
+        guard #available(iOS 14.0, *) else { return nil }
+        for id in registeredTypeIdentifiers where !id.hasPrefix("dyn.") {
+            guard let type = UTType(id) else { continue }
+            let isDocument = type.conforms(to: .content) || type.conforms(to: .archive)
+            if isDocument && type.conforms(to: .data) && !type.conforms(to: .text) && !type.conforms(to: .url)
+                && !type.conforms(to: .image) && !type.conforms(to: .movie) && !type.conforms(to: .audiovisualContent)
+                && type != .data && type != .item {
+                return id
+            }
+        }
+        return nil
+    }
+
 }
 
 
@@ -894,6 +954,7 @@ class SharingFile: Codable {
     var title: String? // page title / subject that came with the share
     var target: String? // which Share Extension received it
     var mediaId: String? // never set on iOS (the extension is not given the Photos asset)
+    var isViewAction: Bool? // true for a file opened with the app ("Open in"), not shared to it
     
     enum CodingKeys: String, CodingKey {
         case value
@@ -905,10 +966,12 @@ class SharingFile: Codable {
         case title
         case target
         case mediaId
+        case isViewAction
     }
     
     init(value: String, mimeType: String? = nil, thumbnail: String?, duration: Int?,
-         type: SharingFileType, message: String?=nil, title: String? = nil, target: String? = nil) {
+         type: SharingFileType, message: String?=nil, title: String? = nil, target: String? = nil,
+         isViewAction: Bool? = nil) {
         self.value = value
         self.mimeType = mimeType
         self.thumbnail = thumbnail
@@ -917,6 +980,7 @@ class SharingFile: Codable {
         self.message = message
         self.title = title
         self.target = target
+        self.isViewAction = isViewAction
     }
     
     // Debug method to print out SharedMediaFile details in the console

@@ -51,6 +51,11 @@ class SharedFile {
   /// target and on platforms without targets.
   final String? target;
 
+  /// True when this was OPENED with the app instead of shared to it: an Android app link, deep
+  /// link or `tel:` link, "Open with" on a file, an iOS "Open in" file, or a file opened with the
+  /// app on macOS. Use it to tell an app link from a shared URL. False for ordinary shares.
+  final bool isViewAction;
+
   SharedFile({
     required this.value,
     this.thumbnail,
@@ -62,6 +67,7 @@ class SharedFile {
     this.mediaId,
     this.target,
     this.name,
+    this.isViewAction = false,
   });
 
   SharedFile.fromJson(Map<String, dynamic> json)
@@ -74,7 +80,8 @@ class SharedFile {
       title = json['title'],
       mediaId = json['mediaId']?.toString(),
       target = json['target'],
-      name = json['name'];
+      name = json['name'],
+      isViewAction = json['isViewAction'] == true;
 
   /// Maps the native type index to [SharedMediaType]. An unknown or missing
   /// index (e.g. a newer native side) becomes [SharedMediaType.OTHER] instead
@@ -171,12 +178,13 @@ class SharedFile {
       'mediaId': mediaId,
       'target': target,
       'name': name,
+      'isViewAction': isViewAction,
     };
   }
 
   @override
   String toString() {
-    return "{ value:$value, thumbnail:$thumbnail, duration:$duration, type:$type, mimeType:$mimeType, message:$message, title:$title, mediaId:$mediaId, target:$target, name:$name }";
+    return "{ value:$value, thumbnail:$thumbnail, duration:$duration, type:$type, mimeType:$mimeType, message:$message, title:$title, mediaId:$mediaId, target:$target, name:$name, isViewAction:$isViewAction }";
   }
 }
 

@@ -12,6 +12,23 @@ A flutter plugin that allow flutter apps to receive photos, videos, text, urls o
 - Several share targets in one app, and a target that saves the content **without opening the app**.
 - Android, iOS, **web** (installed PWA), **macOS**, **Windows** and **Linux**.
 
+## Try it without building (Android)
+
+Install the example app on an Android phone to see what the plugin delivers, without running anything:
+
+**[Download flutter_sharing_intent_example.apk](https://github.com/TSPL-Bhagat/flutter_sharing_intent/releases/latest/download/flutter_sharing_intent_example.apk)**
+(Android 5.0+, about 48 MB, signed with a debug key, so Android asks you to allow installs from your
+browser or file manager.)
+
+1. Open the downloaded file and install it.
+2. In another app (Chrome, Photos, Files, Contacts, Gmail…) tap **Share** and pick
+   **flutter_sharing_intent_example**. The example app opens and shows each item with its `type`,
+   `mimeType`, page title, and more.
+3. Try the other two entries it adds to the share sheet: **Send to Notes** (shows `target: notes`) and
+   **Save for later** (saves the content without opening the app; open the example app afterwards to see it).
+
+On iOS, build the example from source (it needs your own App Group, see [iOS setup](#ios-setup)).
+
 ## Installing
 
 command:
@@ -24,7 +41,7 @@ pubspec.yaml:
 
 ```yaml
 dependencies:
-  flutter_sharing_intent: ^3.1.0
+  flutter_sharing_intent: ^3.1.1
 ```
 
 Requires Flutter 3.41+ and Dart 3.11+; iOS 13+ (Xcode 27 needs an app deployment target of 15+).
@@ -241,6 +258,25 @@ works). The opened link arrives in `getInitialSharing()` / `getMediaStream()` as
 > This works on **Android only**. On iOS this plugin does not receive universal links; it only handles
 > the URL its own Share Extension opens. Use your usual deep-link setup there.
 
+**Shared link or opened link?** Both arrive as `SharedMediaType.URL`. `SharedFile.isViewAction` is `true`
+when the link was *opened* with the app (an app link, a Firebase dynamic link, a `tel:` link) and `false` when
+someone *shared* it, so you can route app links to your deep-link handling and ignore them as shares:
+
+```dart
+final shares = files.where((f) => !f.isViewAction);
+```
+
+For **`tel:` links** (the dialer action), add a filter with the `DIAL` action (or a `VIEW` filter with
+`android:scheme="tel"`) inside the same `<activity>`; the number arrives as a `URL` item such as `tel:+15551234`:
+
+```xml
+<intent-filter>
+    <action android:name="android.intent.action.DIAL" />
+    <category android:name="android.intent.category.DEFAULT" />
+    <data android:scheme="tel" />
+</intent-filter>
+```
+
 ### Optional: "Open with" for files (Android)
 
 To appear in a file's **Open with** list, add a `VIEW` filter for the types you accept (here PDF) to your
@@ -344,8 +380,9 @@ Requires Flutter 3.41 or newer and iOS 13+ (Xcode 27 needs an iOS 15+ deployment
 
 #### 1. Create the Share Extension
 
-In Xcode: **File → New → Target → Share Extension**, name it e.g. `Share Extension`. Give Runner and the
-extension the same deployment target.
+In Xcode: **File → New → Target → Share Extension**, name it e.g. `Share Extension`, and choose
+**Language: Swift** (the plugin's `FSIShareViewController` is Swift; an Objective-C extension cannot subclass it).
+Give Runner and the extension the same deployment target.
 
 #### 2. Register the URL scheme in [ios/Runner/Info.plist](./example/ios/Runner/Info.plist)
 
@@ -426,6 +463,10 @@ Replace the generated `NSExtension` dictionary with the types you accept:
 
         <key>NSExtensionActivationRule</key>
         <dict>
+            <!-- Needed so every key below is honoured; without it the app can be missing from the
+                 share sheet of some apps (Notes, for example). -->
+            <key>NSExtensionActivationDictionaryVersion</key>
+            <integer>2</integer>
             <!-- To share text into your app -->
             <key>NSExtensionActivationSupportsText</key>
             <true/>
@@ -454,6 +495,39 @@ Replace the generated `NSExtension` dictionary with the types you accept:
 ```
 
 Delete the entries for types you do not want; the app then no longer appears in the share sheet for them.
+
+**Version keys (App Store).** The extension's Info.plist must also carry the same version as the app, or
+App Store Connect rejects the upload (`CFBundleShortVersionString` / `CFBundleVersion` missing). Make sure it has:
+
+```xml
+<key>CFBundleShortVersionString</key>
+<string>$(FLUTTER_BUILD_NAME)</string>
+<key>CFBundleVersion</key>
+<string>$(FLUTTER_BUILD_NUMBER)</string>
+```
+
+and that the extension target's build configurations use the same Flutter `.xcconfig` files as Runner
+(Project → Info → Configurations), so those variables have a value. Alternatively set
+`MARKETING_VERSION` / `CURRENT_PROJECT_VERSION` of the extension to Runner's.
+
+**Accept only PDFs, or only audio.** The dictionary above matches broad groups of types. To make the app
+appear only for one kind of file (or for PDFs from Safari or Outlook, which are offered as in-memory data
+instead of files), replace the whole `NSExtensionActivationRule` dictionary with a predicate string:
+
+```xml
+<key>NSExtensionActivationRule</key>
+<string>SUBQUERY (extensionItems, $extensionItem, SUBQUERY ($extensionItem.attachments, $attachment,
+  ANY $attachment.registeredTypeIdentifiers UTI-CONFORMS-TO "com.adobe.pdf").@count &gt;= 1).@count &gt;= 1</string>
+```
+
+Use `public.audio` (or any other type identifier) instead of `com.adobe.pdf`. A predicate string and the
+dictionary form cannot be combined; join several types with `OR` inside the predicate.
+
+**No "Post" sheet.** The share sheet no longer flashes the compose card (text field and Post button) while
+the share is processed; it stays invisible, and the "Preparing…" overlay appears only for long copies. If
+you want the compose card (to let the user type a message), override `shouldAutoRedirect()` to return
+`false`, or override `hidesComposeSheet` in your `ShareViewController`. The text typed there arrives as
+`SharedFile.message`.
 
 #### 6. Make `ShareViewController` inherit `FSIShareViewController`
 
@@ -794,6 +868,16 @@ class _MyAppState extends State<MyApp> {
   * This build cycle is triggered when the `Embed App Extensions` phase runs after `Thin Binary` in the Runner target's Build Phases. Xcode ends up with a circular dependency between copying the `.appex` bundle and stripping/processing binaries.
   * Fix: In Xcode, open your **Runner** target → **Build Phases** tab. Drag the **Embed Foundation Extensions** (or **Embed App Extensions**) phase so it appears **above** the **Thin Binary** phase. Clean the build folder (`Product → Clean Build Folder`) and rebuild.
   * Reference: [Flutter issue #135739](https://github.com/flutter/flutter/issues/135739)
+
+* App Store Connect rejects the extension: `CFBundleShortVersionString` / `CFBundleVersion` missing
+  * Add the two version keys to the Share Extension's Info.plist (see step 5 above).
+
+* The app never appears in the iOS share sheet
+  * In Runner → **Build Phases → Embed Foundation Extensions**, make sure **"Copy only when installing" is unchecked** (checked, the extension is left out of Debug and Profile builds).
+  * Check the extension's `NSExtensionActivationRule` (and `NSExtensionActivationDictionaryVersion`), and that the extension and Runner share the App Group.
+
+* Error (Xcode): API unavailable in app extensions / "Require Only App-Extension-Safe API"
+  * The plugin compiles for app extensions (it avoids `UIApplication.shared`), so you can keep **Require Only App-Extension-Safe API = YES** on the Share Extension target.
 
 * Error (Xcode, CocoaPods only): `'Flutter/Flutter.h' file not found`
   * This usually means `use_frameworks!` is missing from your `ios/Podfile`. The plugin requires dynamic frameworks.

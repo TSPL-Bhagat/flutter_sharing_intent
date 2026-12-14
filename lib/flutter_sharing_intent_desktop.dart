@@ -72,7 +72,13 @@ class FlutterSharingIntentDesktop extends FlutterSharingIntentPlatform {
       if (lower.startsWith('http://') ||
           lower.startsWith('https://') ||
           lower.startsWith('mailto:')) {
-        items.add(SharedFile(value: argument, type: SharedMediaType.URL));
+        items.add(
+          SharedFile(
+            value: argument,
+            type: SharedMediaType.URL,
+            isViewAction: true,
+          ),
+        );
         continue;
       }
       final path = lower.startsWith('file://')
@@ -86,6 +92,7 @@ class FlutterSharingIntentDesktop extends FlutterSharingIntentPlatform {
           value: File(path).absolute.path,
           type: FileKind.typeOf(name, mimeType: mime),
           mimeType: mime,
+          isViewAction: true,
         ),
       );
     }

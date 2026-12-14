@@ -177,6 +177,26 @@ class ShareIntentParserTest {
     }
 
     @Test
+    fun telLinksAreUrlItemsAndOtherDialSchemesAreNot() {
+        val item = built(Intent(Intent.ACTION_DIAL, Uri.parse("tel:+15551234")))!!.getJSONObject(0)
+        assertEquals("tel:+15551234", item.getString("value"))
+        assertEquals(MediaType.URL.ordinal, item.getInt("type"))
+        assertNull(parser.read(Intent(Intent.ACTION_DIAL, Uri.parse("voicemail:1"))))
+        assertNull(parser.read(Intent(Intent.ACTION_DIAL)))
+    }
+
+    @Test
+    fun openedLinksAreMarkedViewActionButSharedOnesAreNot() {
+        val opened = built(Intent(Intent.ACTION_VIEW, Uri.parse("https://example.com/app-link")))!!.getJSONObject(0)
+        assertTrue(opened.getBoolean("isViewAction"))
+        val shared = built(Intent(Intent.ACTION_SEND).apply {
+            type = "text/plain"
+            putExtra(Intent.EXTRA_TEXT, "https://example.com/app-link")
+        })!!.getJSONObject(0)
+        assertTrue(!shared.has("isViewAction"))
+    }
+
+    @Test
     fun sharedFilesThatAllFailAreReportedNotSilentlyDropped() {
         val intent = Intent(Intent.ACTION_SEND).apply {
             type = "image/png"

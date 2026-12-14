@@ -15,6 +15,7 @@ class SharedFilePreview extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final details = [
+      if (file.isViewAction) 'opened with the app',
       if (file.target != null) 'target: ${file.target}',
       if (file.mediaId != null) 'media id: ${file.mediaId}',
     ];

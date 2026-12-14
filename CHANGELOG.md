@@ -1,6 +1,30 @@
 # Changelog
 All notable changes to this project will be documented in this file.
 
+## 3.1.1
+Fixes and additions from a full review of reported sharing issues and pull requests.
+
+**New**
+* `SharedFile.isViewAction` is `true` when a link or file was *opened* with the app (an Android app link,
+  Firebase dynamic link or `tel:` link, "Open with", iOS "Open in", a file opened on macOS or from the
+  desktop command line) and `false` for a share, so app links can be told apart from shared URLs.
+* Android: `tel:` links (the `DIAL` action) arrive as a `URL` item.
+* iOS: `appGroupId`, `hostAppBundleIdentifier` and `sharedContainerURL` of `FSIShareViewController` are public.
+
+**Fixes**
+* iOS: the plugin compiles for app extensions (no `UIApplication.shared` / `addApplicationDelegate`), so the
+  Share Extension target can keep "Require Only App-Extension-Safe API = YES".
+* iOS: the Share Extension no longer flashes the compose card ("Post" sheet) while a share is processed.
+  `hidesComposeSheet` / `shouldAutoRedirect()` can turn that off.
+* iOS: text typed in the compose card is delivered as `SharedFile.message` also when files are attached.
+* iOS: a document offered next to plain text (Acrobat's "Send a copy" gives a PDF plus text) is delivered as
+  the file, not as the text.
+* Android: after the system kills the app process, the share it had already delivered is no longer delivered
+  a second time before the new one.
+* README: Swift as the extension language, `NSExtensionActivationDictionaryVersion`, the extension's
+  `CFBundleShortVersionString` / `CFBundleVersion`, unchecking "Copy only when installing", accepting only
+  PDFs or audio, and `tel:` / app-link setup.
+
 ## 3.1.0
 **New**
 * **Contacts:** a shared contact card (vCard) arrives as `SharedMediaType.CONTACT` on Android, iOS and

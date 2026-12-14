@@ -18,6 +18,8 @@
                           
 			<key>NSExtensionActivationRule</key>
             <dict>
+                <key>NSExtensionActivationDictionaryVersion</key>
+                <integer>2</integer>
                 <!-- To share text into your app -->
                 <key>NSExtensionActivationSupportsText</key>
                 <true/>

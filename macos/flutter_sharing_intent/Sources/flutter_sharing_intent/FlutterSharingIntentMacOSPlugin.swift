@@ -71,7 +71,7 @@ public class FlutterSharingIntentMacOSPlugin: NSObject, FlutterPlugin, FlutterSt
         if imageExtensions.contains(ext) { type = 2 }
         else if videoExtensions.contains(ext) { type = 3 }
         else if ext == "vcf" { type = 7 } // contact; the numbers match SharedMediaType in Dart
-        var item: [String: Any] = ["value": url.path, "type": type]
+        var item: [String: Any] = ["value": url.path, "type": type, "isViewAction": true]
         if let mime = mimeType(for: url) { item["mimeType"] = mime }
         return item
     }

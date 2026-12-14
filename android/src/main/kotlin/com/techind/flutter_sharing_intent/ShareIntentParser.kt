@@ -76,6 +76,12 @@ class ShareIntentParser(private val context: Context, private val persistent: Bo
           Request(emptyList(), listOfNotNull(intent.dataString), Kind.VIEW_URL, true, null)
         }
       }
+      // `tel:` links opened through the dialer action arrive as a URL item.
+      Intent.ACTION_DIAL -> {
+        val data = intent.dataString
+        if (data == null || intent.data?.scheme?.lowercase() != "tel") return null
+        Request(emptyList(), listOf(data), Kind.VIEW_URL, true, null)
+      }
       // "Compose to" links: mailto: / sms: / smsto:. The address arrives as a URL item, and the
       // subject (title) and body (a text item) that came with it are kept.
       Intent.ACTION_SENDTO -> {
@@ -93,13 +99,18 @@ class ShareIntentParser(private val context: Context, private val persistent: Bo
   /** Copies the files and builds the JSON. Blocking: call from a background thread. */
   fun build(request: Request, target: String? = null): JSONArray? {
     val items: List<JSONObject> = when (request.kind) {
-      Kind.VIEW_URL -> request.texts.map { JSONObject().put("value", it).put("type", MediaType.URL.ordinal) }
+      // `isViewAction` tells a link or file that was OPENED with the app (a VIEW / DIAL intent:
+      // an app link, a deep link, "Open with") from one that was SHARED to it.
+      Kind.VIEW_URL -> request.texts.map {
+        JSONObject().put("value", it).put("type", MediaType.URL.ordinal).put("isViewAction", true)
+      }
       Kind.WEB_SEARCH -> request.texts.map { JSONObject().put("value", it).put("type", MediaType.WEB_SEARCH.ordinal) }
       Kind.SENDTO -> request.texts.mapIndexed { i, text ->
         JSONObject().put("value", text).put("type", if (i == 0) MediaType.URL.ordinal else MediaType.TEXT.ordinal)
       }
       Kind.SEND, Kind.VIEW_FILE -> {
         val files = request.uris.mapNotNull { uriToJson(it) }
+        if (request.kind == Kind.VIEW_FILE) files.forEach { it.put("isViewAction", true) }
         val texts = request.texts.map { text ->
           JSONObject().put("value", text).put("type", getTypeForTextAndUrl(text))
         }

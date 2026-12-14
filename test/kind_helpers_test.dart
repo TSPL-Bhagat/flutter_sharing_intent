@@ -123,4 +123,33 @@ void main() {
       );
     });
   });
+
+  group('isViewAction', () {
+    test('defaults to false and is read from the platform json', () {
+      expect(
+        SharedFile(value: 'x', type: SharedMediaType.URL).isViewAction,
+        isFalse,
+      );
+      expect(
+        SharedFile.fromJson({'value': 'x', 'type': 1}).isViewAction,
+        isFalse,
+      );
+      expect(
+        SharedFile.fromJson({
+          'value': 'x',
+          'type': 1,
+          'isViewAction': true,
+        }).isViewAction,
+        isTrue,
+      );
+      expect(
+        SharedFile.fromJson({
+          'value': 'x',
+          'type': 1,
+          'isViewAction': true,
+        }).toMap()['isViewAction'],
+        isTrue,
+      );
+    });
+  });
 }

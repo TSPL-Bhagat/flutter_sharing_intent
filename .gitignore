@@ -28,3 +28,6 @@ migrate_working_dir/
 .dart_tool/
 .packages
 build/
+
+# The demo APK linked from the README: upload it to a GitHub Release, do not commit it (48 MB).
+/dist/
