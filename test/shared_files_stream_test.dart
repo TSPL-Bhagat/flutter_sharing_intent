@@ -8,7 +8,8 @@ import 'package:plugin_platform_interface/plugin_platform_interface.dart';
 
 /// Platform double that records how it is used, like the native side does:
 /// the launch content is handed out once, later shares come through [media].
-class _FakePlatform extends FlutterSharingIntentPlatform with MockPlatformInterfaceMixin {
+class _FakePlatform extends FlutterSharingIntentPlatform
+    with MockPlatformInterfaceMixin {
   _FakePlatform({List<SharedFile>? launch}) : _launch = launch ?? [];
 
   List<SharedFile> _launch;
@@ -33,7 +34,10 @@ class _FakePlatform extends FlutterSharingIntentPlatform with MockPlatformInterf
     calls.add('getMediaStream');
     return Stream.multi((controller) {
       mediaListeners++;
-      final sub = media.stream.listen(controller.add, onError: controller.addError);
+      final sub = media.stream.listen(
+        controller.add,
+        onError: controller.addError,
+      );
       controller.onCancel = () {
         mediaListeners--;
         return sub.cancel();
@@ -45,7 +49,8 @@ class _FakePlatform extends FlutterSharingIntentPlatform with MockPlatformInterf
   void reset() {}
 }
 
-SharedFile _text(String value) => SharedFile(value: value, type: SharedMediaType.TEXT);
+SharedFile _text(String value) =>
+    SharedFile(value: value, type: SharedMediaType.TEXT);
 
 Future<void> _pump() => Future<void>.delayed(Duration.zero);
 
@@ -82,45 +87,58 @@ void main() {
     await sub.cancel();
   });
 
-  test('reads the launch content before subscribing to the native stream', () async {
-    use(_FakePlatform(launch: [_text('launch')]));
-    final sub = plugin.sharedFiles.listen((_) {});
-    await _pump();
+  test(
+    'reads the launch content before subscribing to the native stream',
+    () async {
+      use(_FakePlatform(launch: [_text('launch')]));
+      final sub = plugin.sharedFiles.listen((_) {});
+      await _pump();
 
-    expect(platform.calls, ['getInitialSharing', 'getMediaStream']);
-    await sub.cancel();
-  });
+      expect(platform.calls, ['getInitialSharing', 'getMediaStream']);
+      await sub.cancel();
+    },
+  );
 
-  test('emits nothing for a normal start (no launch content, empty updates)', () async {
-    use(_FakePlatform());
-    final received = <List<SharedFile>>[];
-    final sub = plugin.sharedFiles.listen(received.add);
+  test(
+    'emits nothing for a normal start (no launch content, empty updates)',
+    () async {
+      use(_FakePlatform());
+      final received = <List<SharedFile>>[];
+      final sub = plugin.sharedFiles.listen(received.add);
 
-    await _pump();
-    platform.media.add([]);
-    await _pump();
+      await _pump();
+      platform.media.add([]);
+      await _pump();
 
-    expect(received, isEmpty);
-    await sub.cancel();
-  });
+      expect(received, isEmpty);
+      await sub.cancel();
+    },
+  );
 
-  test('delivers the launch content once even if the stream is listened to again', () async {
-    use(_FakePlatform(launch: [_text('launch')]));
-    final received = <String>[];
+  test(
+    'delivers the launch content once even if the stream is listened to again',
+    () async {
+      use(_FakePlatform(launch: [_text('launch')]));
+      final received = <String>[];
 
-    final first = plugin.sharedFiles.listen((f) => received.add(f.single.value!));
-    await _pump();
-    await first.cancel();
-    await _pump();
+      final first = plugin.sharedFiles.listen(
+        (f) => received.add(f.single.value!),
+      );
+      await _pump();
+      await first.cancel();
+      await _pump();
 
-    final second = plugin.sharedFiles.listen((f) => received.add(f.single.value!));
-    await _pump();
-    platform.media.add([_text('later')]);
-    await _pump();
+      final second = plugin.sharedFiles.listen(
+        (f) => received.add(f.single.value!),
+      );
+      await _pump();
+      platform.media.add([_text('later')]);
+      await _pump();
 
-    expect(received, ['launch', 'later']);
-    await second.cancel();
-  });
+      expect(received, ['launch', 'later']);
+      await second.cancel();
+    },
+  );
 
   test('cancelling stops the native subscription', () async {
     use(_FakePlatform());
@@ -134,7 +152,9 @@ void main() {
   });
 
   test('leaving before the launch content arrives never subscribes', () async {
-    use(_FakePlatform(launch: [_text('launch')])..initialGate = Completer<void>());
+    use(
+      _FakePlatform(launch: [_text('launch')])..initialGate = Completer<void>(),
+    );
     final received = <List<SharedFile>>[];
     final sub = plugin.sharedFiles.listen(received.add);
     await _pump();
@@ -148,23 +168,26 @@ void main() {
     expect(platform.calls, ['getInitialSharing']);
   });
 
-  test('a failing launch read is reported but later shares still arrive', () async {
-    use(_FakePlatform()..initialError = StateError('boom'));
-    final received = <String>[];
-    final errors = <Object>[];
-    final sub = plugin.sharedFiles.listen(
-      (f) => received.add(f.single.value!),
-      onError: errors.add,
-    );
+  test(
+    'a failing launch read is reported but later shares still arrive',
+    () async {
+      use(_FakePlatform()..initialError = StateError('boom'));
+      final received = <String>[];
+      final errors = <Object>[];
+      final sub = plugin.sharedFiles.listen(
+        (f) => received.add(f.single.value!),
+        onError: errors.add,
+      );
 
-    await _pump();
-    platform.media.add([_text('warm')]);
-    await _pump();
+      await _pump();
+      platform.media.add([_text('warm')]);
+      await _pump();
 
-    expect(errors.single, isA<StateError>());
-    expect(received, ['warm']);
-    await sub.cancel();
-  });
+      expect(errors.single, isA<StateError>());
+      expect(received, ['warm']);
+      await sub.cancel();
+    },
+  );
 
   test('native stream errors are forwarded', () async {
     use(_FakePlatform());

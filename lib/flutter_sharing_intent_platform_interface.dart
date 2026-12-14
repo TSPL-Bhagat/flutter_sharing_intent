@@ -27,6 +27,10 @@ abstract class FlutterSharingIntentPlatform extends PlatformInterface {
     _instance = instance;
   }
 
+  /// Windows / Linux: the command-line arguments the app was started with. Other platforms ignore
+  /// them: they receive shared content natively.
+  void setLaunchArguments(List<String> arguments) {}
+
   Future<String?> getPlatformVersion() {
     throw UnimplementedError('platformVersion() has not been implemented.');
   }

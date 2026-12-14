@@ -37,21 +37,26 @@ void main() {
     void mockInitial(Object? payload) {
       TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
           .setMockMethodCallHandler(channel, (MethodCall call) async {
-        expect(call.method, 'getInitialSharing');
-        return payload;
-      });
+            expect(call.method, 'getInitialSharing');
+            return payload;
+          });
     }
 
-    test('returns an empty list when nothing was shared (native null)', () async {
-      mockInitial(null);
-      expect(await platform.getInitialSharing(), isEmpty);
-    });
+    test(
+      'returns an empty list when nothing was shared (native null)',
+      () async {
+        mockInitial(null);
+        expect(await platform.getInitialSharing(), isEmpty);
+      },
+    );
 
     test('decodes the JSON payload sent by the native side', () async {
-      mockInitial(jsonEncode([
-        {'value': '/tmp/a.png', 'type': 2, 'mimeType': 'image/png'},
-        {'value': 'hello', 'type': 0},
-      ]));
+      mockInitial(
+        jsonEncode([
+          {'value': '/tmp/a.png', 'type': 2, 'mimeType': 'image/png'},
+          {'value': 'hello', 'type': 0},
+        ]),
+      );
       final files = await platform.getInitialSharing();
       expect(files, hasLength(2));
       expect(files[0].type, SharedMediaType.IMAGE);
@@ -70,16 +75,20 @@ void main() {
     test('decodes events and maps a null event to an empty list', () async {
       TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
           .setMockStreamHandler(
-        platform.eventChannel,
-        MockStreamHandler.inline(onListen: (arguments, events) {
-          expect(arguments, 'sharing');
-          events.success(jsonEncode([
-            {'value': 'https://example.com', 'type': 1},
-          ]));
-          events.success(null);
-          events.endOfStream();
-        }),
-      );
+            platform.eventChannel,
+            MockStreamHandler.inline(
+              onListen: (arguments, events) {
+                expect(arguments, 'sharing');
+                events.success(
+                  jsonEncode([
+                    {'value': 'https://example.com', 'type': 1},
+                  ]),
+                );
+                events.success(null);
+                events.endOfStream();
+              },
+            ),
+          );
 
       final batches = await platform.getMediaStream().toList();
       expect(batches, hasLength(2));

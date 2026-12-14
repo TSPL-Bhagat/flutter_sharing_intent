@@ -13,3 +13,4 @@ build/
 /publish.txt
 /synthesis_base.patch
 /bin/cache/
+/tool/

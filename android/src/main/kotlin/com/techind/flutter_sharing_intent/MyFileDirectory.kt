@@ -2,6 +2,7 @@ package com.techind.flutter_sharing_intent
 
 import android.content.ContentResolver
 import android.content.Context
+import android.content.pm.PackageManager
 import android.net.Uri
 import android.provider.OpenableColumns
 import android.util.Log
@@ -32,6 +33,7 @@ object MyFileDirectory {
     private const val CACHE_DIR = "fsi"
     private const val MAX_AGE_MS = 7L * 24 * 60 * 60 * 1000
     private const val MAX_NAME_LENGTH = 150
+    private const val META_ALLOW_OWN_PROVIDERS = "com.techind.flutter_sharing_intent.ALLOW_OWN_PROVIDERS"
     // Path separators, characters Windows-style file systems reject, and all control characters.
     private val UNSAFE_NAME_CHARS = Regex("[/\\\\:*?\"<>|\\u0000-\\u001F\\u007F]")
 
@@ -40,29 +42,34 @@ object MyFileDirectory {
      * May throw (e.g. [java.io.FileNotFoundException], [SecurityException]) when the
      * source can't be read; callers are expected to handle that per item.
      */
-    fun getAbsolutePath(context: Context, uri: Uri): String? =
+    fun getAbsolutePath(context: Context, uri: Uri, persistent: Boolean = false): String? =
         when (uri.scheme?.lowercase()) {
-            ContentResolver.SCHEME_CONTENT -> copyToCache(context, uri)
+            ContentResolver.SCHEME_CONTENT -> copyToCache(context, uri, persistent)
             ContentResolver.SCHEME_FILE, null -> localFilePath(context, uri)
             else -> null
         }
 
     /**
      * Creates (but does not write) a file named [name] inside a fresh, unique
-     * folder of the plugin cache.
+     * folder of the plugin cache. [persistent] uses the app's files directory instead, which the
+     * system never clears on its own (for shares that wait for the app to be opened).
      */
-    fun newCacheFile(context: Context, name: String): File {
-        val dir = File(File(context.cacheDir, CACHE_DIR), UUID.randomUUID().toString())
+    fun newCacheFile(context: Context, name: String, persistent: Boolean = false): File {
+        val dir = File(root(context, persistent), UUID.randomUUID().toString())
         dir.mkdirs()
         return File(dir, name)
     }
 
+    private fun root(context: Context, persistent: Boolean) =
+        File(if (persistent) context.filesDir else context.cacheDir, CACHE_DIR)
+
     /** Deletes copies older than [MAX_AGE_MS]. Safe to call from any thread. */
     fun cleanup(context: Context) {
-        val root = File(context.cacheDir, CACHE_DIR)
         val cutoff = System.currentTimeMillis() - MAX_AGE_MS
-        root.listFiles()?.forEach { entry ->
-            if (entry.lastModified() < cutoff) entry.deleteRecursively()
+        listOf(root(context, false), root(context, true)).forEach { root ->
+            root.listFiles()?.forEach { entry ->
+                if (entry.lastModified() < cutoff) entry.deleteRecursively()
+            }
         }
     }
 
@@ -89,11 +96,18 @@ object MyFileDirectory {
         }
     }
 
-    private fun copyToCache(context: Context, uri: Uri): String? {
+    private fun copyToCache(context: Context, uri: Uri, persistent: Boolean): String? {
+        if (isOwnProvider(context, uri) && !allowsOwnProviders(context)) {
+            // A hostile sender can name one of THIS app's private providers (FileProvider, a
+            // database provider...). Reading it would run with this app's own rights and hand the
+            // content to Dart.
+            Log.w(TAG, "Refusing a content:// uri that belongs to this app's own provider")
+            return null
+        }
         val resolver = context.contentResolver
         val name = sanitizeName(queryDisplayName(resolver, uri))
             ?: fallbackName(resolver.getType(uri))
-        val target = newCacheFile(context, name)
+        val target = newCacheFile(context, name, persistent)
         try {
             val input = resolver.openInputStream(uri) ?: run {
                 target.parentFile?.deleteRecursively()
@@ -107,6 +121,30 @@ object MyFileDirectory {
             throw e
         }
         return target.path
+    }
+
+    private fun isOwnProvider(context: Context, uri: Uri): Boolean {
+        // "user@authority" is a valid form: the part after the last '@' names the provider.
+        val authority = uri.authority?.substringAfterLast('@')?.lowercase() ?: return false
+        return try {
+            val info = context.packageManager.getPackageInfo(context.packageName, PackageManager.GET_PROVIDERS)
+            info.providers?.any { p ->
+                p.authority?.split(';')?.any { it.trim().lowercase() == authority } == true
+            } == true
+        } catch (e: Exception) {
+            false
+        }
+    }
+
+    // An app that really shares its own FileProvider files to itself can opt back in with
+    // <meta-data android:name="com.techind.flutter_sharing_intent.ALLOW_OWN_PROVIDERS" android:value="true"/>
+    // inside <application>.
+    private fun allowsOwnProviders(context: Context): Boolean = try {
+        @Suppress("DEPRECATION")
+        context.packageManager.getApplicationInfo(context.packageName, PackageManager.GET_META_DATA)
+            .metaData?.getBoolean(META_ALLOW_OWN_PROVIDERS, false) == true
+    } catch (e: Exception) {
+        false
     }
 
     // Some providers throw or return nothing for the display name (e.g. MMS);

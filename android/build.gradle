@@ -2,16 +2,16 @@ plugins {
     id 'com.android.library'
 }
 
-group 'com.techind.flutter_sharing_intent'
-version '1.0-SNAPSHOT'
+group = 'com.techind.flutter_sharing_intent'
+version = '1.0-SNAPSHOT'
 
 android {
-    namespace 'com.techind.flutter_sharing_intent'
-    compileSdk 36
+    namespace = 'com.techind.flutter_sharing_intent'
+    compileSdk = 36
 
     compileOptions {
-        sourceCompatibility JavaVersion.VERSION_17
-        targetCompatibility JavaVersion.VERSION_17
+        sourceCompatibility = JavaVersion.VERSION_17
+        targetCompatibility = JavaVersion.VERSION_17
     }
 
     sourceSets {
@@ -20,7 +20,7 @@ android {
     }
 
     defaultConfig {
-        minSdk 21
+        minSdk = 21
     }
 }
 

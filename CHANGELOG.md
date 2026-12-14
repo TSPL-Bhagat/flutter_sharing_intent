@@ -1,6 +1,61 @@
 # Changelog
 All notable changes to this project will be documented in this file.
 
+## 3.1.0
+**New**
+* **Contacts:** a shared contact card (vCard) arrives as `SharedMediaType.CONTACT` on Android, iOS and
+  macOS. `SharedFile.readContacts()` parses vCard 2.1 / 3.0 / 4.0 into `SharedContact` (name, phones,
+  emails, organization, addresses, with their labels).
+* **Kind helpers:** `SharedFile.isFile`, `isPdf`, `isCalendar`, `isMailto` and `isContact` tell PDFs,
+  calendar invites, mail links and contacts apart (by `mimeType`, then file extension) without adding
+  new types, so existing `FILE` / `URL` checks keep working. `SharedFile.resolvedMimeType` is never
+  null (the reported `mimeType`, else a guess from the type and file name); `mimeType` is unchanged.
+  The example app shows the type and mime type on every shared item.
+* **Page title:** `SharedFile.title` carries the page title / subject that came with a share (Android
+  `EXTRA_SUBJECT`, iOS Safari's item title).
+* **Media id:** `SharedFile.mediaId` is the MediaStore id of a shared photo or video on Android (also
+  from the document and photo-picker URIs). iOS cannot provide one.
+* **Multiple share targets:** `SharedFile.target` says which entry the user picked: an Android
+  `<activity-alias>` with a `TARGET` meta-data value, or an iOS Share Extension with `FSIShareTarget`.
+* **Share without opening the app:** Android `SilentShareActivity` and iOS `FSIOpenHostApp = NO` save
+  the content and close; the app receives it through `sharedFiles` when it is next on screen (at once
+  if it is in the background). Several silent shares in a row are all kept.
+* **Web:** Web Share Target support (`title` / `text` / `url`, and files through the included
+  `share-target-sw.js` service worker). **macOS:** files opened with the app arrive as shares.
+  **Windows / Linux:** `handleLaunchArguments(args)` turns "Open with" files and links into shares.
+* **Android:** `mailto:` / `sms:` / `smsto:` links (`ACTION_SENDTO`) arrive as a `URL` item with the
+  subject and body.
+* **iOS:** "Open in" for files from the Files app or another app (declare `CFBundleDocumentTypes`);
+  attachments that arrive as raw data (an in-memory PDF or vCard) keep a real name, extension and mime
+  type; text-like files (`.csv`, `.ics`) are copied instead of delivered as an unreadable file URL; an
+  image that only exists in memory (an unsaved screenshot) falls back to the image object.
+* When files were shared but none could be read, `sharedFiles` now reports a `PlatformException`
+  (`UNREADABLE_SHARE`) instead of staying silent.
+
+**Fixes**
+* **Security (Android):** `content://` URIs that point at the host app's own providers (a
+  `FileProvider`, a database provider) are refused, so another app cannot make the plugin read the host
+  app's private files. Opt back in with `ALLOW_OWN_PROVIDERS` if you share your own files to yourself.
+* **Podspec:** the Swift explicit-modules setting had a name Xcode does not recognise
+  (`SWIFT_EXPLICIT_MODULES_ENABLED`); it is now `SWIFT_ENABLE_EXPLICIT_MODULES` (CocoaPods users on
+  Xcode 26+).
+* **Security (iOS):** the Share Extension no longer trusts the sender's file name. A shared URL ending
+  in `..` made the copy target `FSIShares/<uuid>/..`, and the extension deletes an existing target before
+  copying, so it removed the whole `FSIShares` folder (every other pending share). Names are now reduced
+  to a plain file name (separators, control characters, `.` and `..` rejected, generated name as
+  fallback), and the final destination is checked to be directly inside its own folder. **Update if you
+  use 3.0.0.**
+* **iOS (UIScene):** `scene(_:willConnectTo:options:)` returned `true` for every launch, including
+  universal links and widget URLs that are not shares. Flutter skips deep linking when a plugin claims a
+  connection, so a host app using deep links lost its cold-start route. It now returns `true` only for
+  the plugin's own share URL.
+* **Android:** "Open with" on a file (`ACTION_VIEW` with a `content://` or `file://` URI) now arrives
+  as a file (path copied into the app cache, with its mime type), like a share. Links (`https`, custom
+  schemes) are still delivered as `URL`. Add a `VIEW` intent filter with the file's mime type to your
+  manifest (see the README).
+* **Android:** `build.gradle` uses `=` assignment syntax (the space-separated form is deprecated in
+  Gradle 9).
+
 ## 3.0.0
 **Breaking:** requires Flutter 3.41+ and Dart 3.11+, iOS 13+, and iOS apps must use the UIScene
 lifecycle and link the plugin into their Share Extension (see the README, iOS steps 3 and 8). Also

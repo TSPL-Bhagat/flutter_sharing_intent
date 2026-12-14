@@ -7,6 +7,10 @@ A flutter plugin that allow flutter apps to receive photos, videos, text, urls o
 
 - It's allow to share image, text, video, urls and file from other app to flutter app.
 - It's allow to share multiple image, multiple video and multiple file from other app to flutter app.
+- Contacts (vCard), with the name, phones and emails already parsed.
+- The page title that comes with a shared link, and the media-library id of a shared photo (Android).
+- Several share targets in one app, and a target that saves the content **without opening the app**.
+- Android, iOS, **web** (installed PWA), **macOS**, **Windows** and **Linux**.
 
 ## Installing
 
@@ -20,7 +24,7 @@ pubspec.yaml:
 
 ```yaml
 dependencies:
-  flutter_sharing_intent: ^3.0.0
+  flutter_sharing_intent: ^3.1.0
 ```
 
 Requires Flutter 3.41+ and Dart 3.11+; iOS 13+ (Xcode 27 needs an app deployment target of 15+).
@@ -62,7 +66,53 @@ first listener is kept and delivered to it. There is no need to call `getInitial
 `reset()` with `sharedFiles`; it is a broadcast stream and it never emits empty lists.
 
 Each shared item is a `SharedFile` with `value` (a local path, or the text/URL), `type`, `mimeType`,
-and for videos `thumbnail` and `duration`.
+and for videos `thumbnail` and `duration`. It can also carry:
+
+| Field | What it is |
+| --- | --- |
+| `title` | The page title that came with a shared link (Chrome, Safari…), or the subject the sender gave. |
+| `mediaId` | Android: the MediaStore id of a shared photo/video (`null` for anything not in the media library, and always `null` on iOS, where a Share Extension is not given the Photos asset). |
+| `target` | Which share target received it, when your app has several (see [Multiple share targets](#multiple-share-targets)). |
+| `name` | Web only: the file's original name (`value` is a `blob:` URL there). |
+
+```dart
+for (final file in files) {
+  if (file.type == SharedMediaType.URL) print('${file.title}: ${file.value}');
+  if (file.type == SharedMediaType.CONTACT) {
+    for (final c in await file.readContacts()) {
+      print('${c.displayName} ${c.phones} ${c.emails}');
+    }
+  }
+}
+```
+
+`CONTACT` items are `.vcf` files (what the Contacts app shares). `readContacts()` parses vCard 2.1, 3.0
+and 4.0 and returns the display name, name parts, organization, job title, phones, emails and
+addresses (each with its `home` / `work` / `cell` label).
+
+If files were shared but **none could be read** (the sender revoked access, an unreadable provider),
+`sharedFiles` reports a `PlatformException` with code `UNREADABLE_SHARE` through `onError` instead of
+staying silent; items that *can* be read are still delivered when only some fail.
+
+### Telling kinds of content apart (PDF, calendar, mailto…)
+
+PDFs, calendar invites and mail links keep their existing types (`FILE`, `URL`) so nothing in an
+existing app changes. Check them with `mimeType`, or with these helpers (which also fall back to the
+file extension):
+
+| Helper | True for |
+| --- | --- |
+| `file.isFile` | An image, video, file or contact: `value` is a path on the device (not text, a link or a web search). |
+| `file.isPdf` | `application/pdf` / `.pdf`. |
+| `file.isCalendar` | `text/calendar`, `text/x-vcalendar`, `application/ics` / `.ics`, `.vcs`. |
+| `file.isMailto` | A `mailto:` link (a `URL`). |
+| `file.isContact` | A contact card (`CONTACT`). |
+
+`file.type` is always set. `file.mimeType` is whatever the platform reported and is `null` for plain
+text and links; `file.resolvedMimeType` is never null (it falls back to `text/plain` for text,
+`text/uri-list` for a link, or the type guessed from the file extension).
+
+Unreadable shares are reported as the `UNREADABLE_SHARE` error described above.
 
 ### Separate calls (advanced)
 
@@ -190,6 +240,98 @@ works). The opened link arrives in `getInitialSharing()` / `getMediaStream()` as
 
 > This works on **Android only**. On iOS this plugin does not receive universal links; it only handles
 > the URL its own Share Extension opens. Use your usual deep-link setup there.
+
+### Optional: "Open with" for files (Android)
+
+To appear in a file's **Open with** list, add a `VIEW` filter for the types you accept (here PDF) to your
+main activity. The file is copied into the app cache and arrives like a share: its `type` is `FILE` (or
+`IMAGE` / `VIDEO`), `value` is the copied path and `mimeType` is set. A web link opened the same way
+still arrives as a `URL`.
+
+```xml
+<intent-filter>
+    <action android:name="android.intent.action.VIEW" />
+    <category android:name="android.intent.category.DEFAULT" />
+    <data android:mimeType="application/pdf" />
+</intent-filter>
+```
+
+### Optional: `mailto:` / `sms:` links (Android)
+
+To appear when the user taps a mail or SMS link, add a `SENDTO` filter to your main activity. The
+address arrives as a `URL` item (`mailto:ada@example.com`); the subject (as `title`) and the body (as a
+`TEXT` item) that came with it are kept.
+
+```xml
+<intent-filter>
+    <action android:name="android.intent.action.SENDTO" />
+    <category android:name="android.intent.category.DEFAULT" />
+    <data android:scheme="mailto" />
+</intent-filter>
+```
+
+## Multiple share targets
+
+An app can show several entries in the share sheet, each opening the app and telling it which one the
+user picked. Declare an `<activity-alias>` per extra target, with its own label and a `TARGET` entry;
+the value arrives as `SharedFile.target` (`null` for the main activity).
+
+```xml
+<activity-alias
+    android:name=".NotesShareAlias"
+    android:targetActivity=".MainActivity"
+    android:label="Send to Notes"
+    android:exported="true">
+    <intent-filter>
+        <action android:name="android.intent.action.SEND" />
+        <category android:name="android.intent.category.DEFAULT" />
+        <data android:mimeType="text/*" />
+    </intent-filter>
+    <meta-data android:name="com.techind.flutter_sharing_intent.TARGET" android:value="notes" />
+</activity-alias>
+```
+
+On iOS each Share Extension is a separate target: give each its own `FSIShareTarget` string in its
+`Info.plist` (or override `shareTarget` in its `ShareViewController`).
+
+## Share without opening the app
+
+A share target can save the content and close, leaving the user where they were. The app receives it
+through `sharedFiles` the next time it is on screen (at once if it is running in the background).
+
+**Android:** declare the plugin's `SilentShareActivity` with the filters you want and a label the user
+will recognise. The optional `SAVED_MESSAGE` shows a short toast.
+
+```xml
+<activity
+    android:name="com.techind.flutter_sharing_intent.SilentShareActivity"
+    android:label="Save for later"
+    android:exported="true"
+    android:theme="@android:style/Theme.Translucent.NoTitleBar"
+    android:excludeFromRecents="true"
+    android:taskAffinity=""
+    android:noHistory="true">
+    <intent-filter>
+        <action android:name="android.intent.action.SEND" />
+        <category android:name="android.intent.category.DEFAULT" />
+        <data android:mimeType="*/*" />
+    </intent-filter>
+    <meta-data android:name="com.techind.flutter_sharing_intent.TARGET" android:value="later" />
+    <meta-data android:name="com.techind.flutter_sharing_intent.SAVED_MESSAGE" android:value="Saved for later" />
+</activity>
+```
+
+Saved files are kept in the app's private storage (not the cache, which the system may clear) and are
+removed after 7 days if never delivered.
+
+**iOS:** set `FSIOpenHostApp` to `NO` in the Share Extension's `Info.plist` (or override `opensHostApp`
+to return `false`). The extension saves the content and closes; several shares made before the app is
+opened are all kept.
+
+```xml
+<key>FSIOpenHostApp</key>
+<false/>
+```
 
 ## iOS setup
 
@@ -412,6 +554,32 @@ is already delivered through `sharedFiles` / `getInitialSharing`.
 > **Files:** on iOS, shared files are copied into your App Group container and on Android into the app
 > cache. Both are cleaned of copies older than 7 days; delete files earlier yourself when you are done.
 
+### Optional: contacts, titles and "Open in" (iOS)
+
+* **Contacts:** the Contacts app shares a contact as a vCard; it arrives as `SharedMediaType.CONTACT`
+  (a `.vcf` file in the App Group). `NSExtensionActivationSupportsFileWithMaxCount` in the extension's
+  `Info.plist` is what lets it appear for contacts.
+* **Page title:** Safari sends the page title next to the link; it arrives as `SharedFile.title`.
+* **"Open in" for files:** to receive files that the Files app or another app opens *with your app*
+  (not through the Share Extension), declare the types in `ios/Runner/Info.plist`. They arrive like a
+  share, copied into the app's cache. Apps that do not declare document types are not affected.
+
+```xml
+<key>CFBundleDocumentTypes</key>
+<array>
+    <dict>
+        <key>CFBundleTypeName</key>
+        <string>Any file</string>
+        <key>CFBundleTypeRole</key>
+        <string>Viewer</string>
+        <key>LSHandlerRank</key>
+        <string>Alternate</string>
+        <key>LSItemContentTypes</key>
+        <array><string>public.item</string></array>
+    </dict>
+</array>
+```
+
 ### Using CocoaPods instead
 
 Only for apps that still build with CocoaPods (Flutter's `enable-swift-package-manager: false` opt-out,
@@ -445,6 +613,71 @@ installer.pods_project.targets.each do |target|
   end
 end
 ```
+
+## Web
+
+An installed web app (PWA) can appear in the browser's share sheet through the
+[Web Share Target API](https://developer.mozilla.org/docs/Web/Manifest/share_target). The shared
+content arrives through the same `sharedFiles` stream.
+
+**Text, links and a title only** — add this to `web/manifest.json` (no service worker needed). The
+page is opened with `title`, `text` and `url` query parameters, which the plugin reads once and then
+removes from the address bar:
+
+```json
+"share_target": {
+  "action": "./",
+  "method": "GET",
+  "params": { "title": "title", "text": "text", "url": "url" }
+}
+```
+
+**Files as well** — a share with files is a `POST`, which only a service worker can read. Copy
+[`example/web/share-target-sw.js`](./example/web/share-target-sw.js) to your `web/` folder, register
+it in `web/index.html` (`navigator.serviceWorker.register('share-target-sw.js')`, or
+`importScripts` it from your own worker), and use this manifest entry instead:
+
+```json
+"share_target": {
+  "action": "share-target",
+  "method": "POST",
+  "enctype": "multipart/form-data",
+  "params": {
+    "title": "title", "text": "text", "url": "url",
+    "files": [{ "name": "files", "accept": ["*/*"] }]
+  }
+}
+```
+
+Files arrive with `value` = a `blob:` URL, `name`, `mimeType` and `type`. Browsers only offer a web
+app as a share target once it is **installed**, and only over HTTPS (or `localhost`). Safari and Firefox
+do not support the API.
+
+## macOS
+
+Files opened with the app ("Open With", dropped on the Dock icon, `open -a MyApp file.pdf`) arrive
+through `sharedFiles` with their path. Declare the types in `macos/Runner/Info.plist`
+(`CFBundleDocumentTypes`, as in the iOS snippet above, see
+[`example/macos/Runner/Info.plist`](./example/macos/Runner/Info.plist)). Files are used in place (not
+copied). Only file URLs are taken; your own deep links are left alone. There is no macOS Share
+Extension.
+
+## Windows and Linux
+
+The system passes "Open with" files (and links on the command line) to the app as arguments. Hand them
+to the plugin from `main`:
+
+```dart
+void main(List<String> args) {
+  FlutterSharingIntent.instance.handleLaunchArguments(args);
+  runApp(const MyApp());
+}
+```
+
+Existing files become `IMAGE` / `VIDEO` / `CONTACT` / `FILE` items (type and `mimeType` from the
+extension), `http(s)://` and `mailto:` arguments become `URL` items, flags and anything else are
+ignored. Registering your app as the handler for a file type is done in your installer / `.desktop`
+file. This is plain Dart (no native code); it has not been run on Windows or Linux hardware yet.
 
 ## Full Example
 
@@ -591,6 +824,32 @@ class _MyAppState extends State<MyApp> {
   * Custom group id: if you set `AppGroupId` in the Info.plist files, the value must be **identical** in `Runner` and `Share Extension` (and the `CUSTOM_GROUP_ID` build setting defined in both). An empty value falls back to `group.<your app bundle id>`.
   * Still stuck? Call `FlutterSharingIntent.instance.shareDebugLogs()` and read the `[ShareVC]` / `[Plugin]` lines: they print the group id each side resolved.
 
+
+* Android: sharing from Chrome opens my app inside Chrome's task / the share is not received
+  * `android:launchMode="singleTask"` on the main activity is required. If a share from Chrome still
+    starts the app in Chrome's own task, restart it in its own task from `MainActivity`:
+    ```kotlin
+    override fun onCreate(savedInstanceState: Bundle?) {
+        if (intent.getIntExtra("org.chromium.chrome.extra.TASK_ID", -1) == taskId) {
+            finish()
+            startActivity(Intent(intent).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+        }
+        super.onCreate(savedInstanceState)
+    }
+    ```
+
+* Android: I share a file from my own app's `FileProvider` to my own app and nothing arrives
+  * The plugin refuses `content://` URIs that belong to **your own app's providers**: another app could
+    otherwise point a share at them and read your private files through you. If you really share your own
+    files to yourself, opt back in with
+    `<meta-data android:name="com.techind.flutter_sharing_intent.ALLOW_OWN_PROVIDERS" android:value="true"/>`
+    inside `<application>`.
+
+* Error (Xcode 16+, CocoaPods): `PBXFileSystemSynchronizedRootGroup` when running `pod install`, or `No such module 'flutter_sharing_intent'` although `Embed Foundation Extensions` is first
+  * Fix: right-click the Share Extension folder in Xcode and choose **Convert to Group**, then run `pod install` again. (Not needed with Swift Package Manager.)
+
+* My PDF / calendar (`.ics`) / other file has no special type
+  * They arrive as `FILE` with the right `mimeType` (`application/pdf`, `text/calendar`). Only contacts get their own `CONTACT` type.
 
 * How do I get the file extension from a shared file?
   * The `SharedFile.mimeType` field contains the MIME type string (e.g. `"image/jpeg"`, `"application/pdf"`).  Derive the extension from it:

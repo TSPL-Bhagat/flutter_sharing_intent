@@ -13,6 +13,9 @@ public let kUserDefaultsKey = "SharingKey"
 public let kUserDefaultsMessageKey = "SharingMessageKey"
 public let kAppGroupIdKey = "AppGroupId"
 public let kAppChannel = "flutter_sharing_intent"
+// Optional Info.plist keys of the Share Extension (see README).
+public let kShareTargetKey = "FSIShareTarget"      // String: names this extension in SharedFile.target
+public let kOpenHostAppKey = "FSIOpenHostApp"      // Bool (default true): false = save and close, don't open the app
 
 /// Bundle id of the host app. Inside the Share Extension (`<host>.<extension>`)
 /// that is the extension's id minus its last component; in the app itself it is
@@ -99,6 +102,21 @@ open class FSIShareViewController: SLComposeServiceViewController {
         return true
     }
 
+    // Name of this share target, delivered to Dart as SharedFile.target. An app with several Share
+    // Extensions gives each its own `FSIShareTarget` Info.plist string (or overrides this property).
+    open var shareTarget: String? {
+        let value = (Bundle.main.object(forInfoDictionaryKey: kShareTargetKey) as? String)?
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        return (value?.isEmpty == false && value?.hasPrefix("$(") == false) ? value : nil
+    }
+
+    // true (default): after saving, open the host app. false: save the content and close the share
+    // sheet, leaving the user where they were. The app delivers it the next time it is on screen.
+    // Set the `FSIOpenHostApp` Info.plist boolean to NO, or override this property.
+    open var opensHostApp: Bool {
+        return (Bundle.main.object(forInfoDictionaryKey: kOpenHostAppKey) as? Bool) ?? true
+    }
+
     // Large files (a long video) take a while to copy, so the share sheet shows a
     // "Preparing…" overlay with a progress bar. Return false to turn it off.
     open var showsProgress: Bool {
@@ -171,7 +189,13 @@ open class FSIShareViewController: SLComposeServiceViewController {
 
         // Some apps hand over several NSExtensionItems, each with its own attachments.
         let items = (extensionContext?.inputItems as? [NSExtensionItem]) ?? []
-        let attachments = items.flatMap { $0.attachments ?? [] }
+        // Each attachment remembers the title of the item it came with (Safari puts the page title
+        // there, next to the link).
+        let entries: [(provider: NSItemProvider, title: String?)] = items.flatMap { item in
+            let title = fsiCleanTitle(item.attributedTitle?.string)
+            return (item.attachments ?? []).map { (provider: $0, title: title) }
+        }
+        let attachments = entries.map { $0.provider }
         guard !attachments.isEmpty else {
             log("processAttachments: no attachments — completing")
             completeAndExit()
@@ -188,9 +212,12 @@ open class FSIShareViewController: SLComposeServiceViewController {
 
         // Use DispatchGroup to wait for async loads
         let group = DispatchGroup()
-        for (index, provider) in attachments.enumerated() {
+        let target = shareTarget
+        for (index, entry) in entries.enumerated() {
             group.enter()
-            loadAttachment(provider) { [weak self] file in
+            loadAttachment(entry.provider) { [weak self] file in
+                file?.title = entry.title
+                file?.target = target
                 self?.store(file, at: index)
                 self?.itemFinished()
                 group.leave()
@@ -313,11 +340,31 @@ open class FSIShareViewController: SLComposeServiceViewController {
         // loadItem can return a ph:// or other non-file URL that FileManager
         // cannot copy. The copy must happen inside the handler: the system
         // deletes the temporary file as soon as it returns.
+        // A contact card (what the Contacts app shares) also conforms to public.text, so it must
+        // be recognised before the text branch.
+        if provider.isContact {
+            provider.loadFileRepresentation(forTypeIdentifier: UType.vcard) { [weak self] url, error in
+                guard let self = self else { completion(nil); return }
+                if let error = error { self.log("contact load error: \(error)"); self.markLoadError() }
+                completion(url.flatMap { self.handleContactItem(url: $0, suggestedName: provider.suggestedName) })
+            }
+            return
+        }
+
         if provider.isImage {
             provider.loadFileRepresentation(forTypeIdentifier: UType.image) { [weak self] url, error in
                 guard let self = self else { completion(nil); return }
-                if let error = error { self.log("image load error: \(error)"); self.markLoadError() }
-                completion(url.flatMap { self.handleImageItem(url: $0) })
+                if let url = url, let file = self.handleImageItem(url: url) {
+                    completion(file)
+                    return
+                }
+                if let error = error { self.log("image file load error: \(error)") }
+                // An image that only exists in memory (an unsaved screenshot, a UIImage handed over
+                // by the sender) has no file to copy: ask for the object itself.
+                provider.loadItem(forTypeIdentifier: UType.image, options: nil) { data, error in
+                    if let error = error { self.log("image item load error: \(error)"); self.markLoadError() }
+                    completion(self.handleInMemoryImage(data))
+                }
             }
             return
         }
@@ -328,7 +375,7 @@ open class FSIShareViewController: SLComposeServiceViewController {
         }
 
         if provider.isFile {
-            loadItem(provider, type: UType.fileURL, completion: completion) { self.handleFileItem(data: $0) }
+            loadItem(provider, type: UType.fileURL, completion: completion) { self.handleFileItem(data: $0, provider: provider) }
             return
         }
 
@@ -339,17 +386,17 @@ open class FSIShareViewController: SLComposeServiceViewController {
 
         if provider.isText {
             let id = provider.hasItemConformingToTypeIdentifier(UType.plainText) ? UType.plainText : UType.text
-            loadItem(provider, type: id, completion: completion) { self.handleTextItem(data: $0) }
+            loadItem(provider, type: id, completion: completion) { self.handleTextItem(data: $0, provider: provider) }
             return
         }
 
         if provider.isData {
-            loadItem(provider, type: UType.data, completion: completion) { self.handleFileItem(data: $0) }
+            loadItem(provider, type: UType.data, completion: completion) { self.handleFileItem(data: $0, provider: provider) }
             return
         }
 
         if provider.isItem {
-            loadItem(provider, type: UType.item, completion: completion) { self.handleFileItem(data: $0) }
+            loadItem(provider, type: UType.item, completion: completion) { self.handleFileItem(data: $0, provider: provider) }
             return
         }
 
@@ -374,13 +421,43 @@ open class FSIShareViewController: SLComposeServiceViewController {
     }
 
     // MARK: - Individual handlers (each returns the shared file, or nil on failure)
-    private func handleTextItem(data: NSSecureCoding?) -> SharingFile? {
+    private func handleTextItem(data: NSSecureCoding?, provider: NSItemProvider? = nil) -> SharingFile? {
         if let s = data as? String {
             return SharingFile(value: s, thumbnail: nil, duration: nil, type: .text)
         } else if let url = data as? URL {
+            // A text-like FILE (.csv, .txt, .ics) is copied like any file. A file URL left as is
+            // would point into the extension's sandbox, where the app cannot read it.
+            if url.isFileURL { return handleFileItem(data: url as NSURL, provider: provider) }
             return SharingFile(value: url.absoluteString, thumbnail: nil, duration: nil, type: .url)
+        } else if data is Data {
+            return handleFileItem(data: data, provider: provider)
         }
         return nil
+    }
+
+    // A UIImage / raw image bytes with no file behind them: save as a PNG (or keep the bytes).
+    private func handleInMemoryImage(_ data: NSSecureCoding?) -> SharingFile? {
+        var bytes: Data?
+        var ext = "png"
+        if let image = data as? UIImage {
+            bytes = image.pngData()
+        } else if let raw = data as? Data {
+            bytes = raw
+            // Keep what the sender gave us; PNG and JPEG are recognised by their first bytes.
+            if raw.starts(with: [0xFF, 0xD8, 0xFF]) { ext = "jpg" }
+        } else if let url = data as? URL, url.isFileURL {
+            return handleImageItem(url: url)
+        }
+        guard let payload = bytes,
+              let dst = destinationURL(for: "Image_\(UUID().uuidString).\(ext)") else { return nil }
+        do {
+            try payload.write(to: dst)
+            return SharingFile(value: dst.absoluteString, mimeType: ext == "jpg" ? "image/jpeg" : "image/png",
+                               thumbnail: nil, duration: nil, type: .image)
+        } catch {
+            log("handleInMemoryImage write error: \(error)")
+            return nil
+        }
     }
 
     private func handleUrlItem(data: NSSecureCoding?) -> SharingFile? {
@@ -398,6 +475,14 @@ open class FSIShareViewController: SLComposeServiceViewController {
         return SharingFile(value: dst.absoluteString, mimeType: url.mimeType(), thumbnail: nil, duration: nil, type: .image)
     }
 
+    private func handleContactItem(url: URL, suggestedName: String?) -> SharingFile? {
+        // The system's temporary file often has a generic name; name the copy after the contact.
+        var name = fsiSanitizedFileName(suggestedName) ?? fsiSanitizedFileName(url.lastPathComponent) ?? "contact"
+        if !name.lowercased().hasSuffix(".vcf") { name += ".vcf" }
+        guard let dst = destinationURL(for: name), copyFile(at: url, to: dst) else { return nil }
+        return SharingFile(value: dst.absoluteString, mimeType: "text/vcard", thumbnail: nil, duration: nil, type: .contact)
+    }
+
     private func handleVideoItem(data: NSSecureCoding?) -> SharingFile? {
         guard let url = data as? URL,
               let dst = destinationURL(for: getFileName(from: url, type: .video)),
@@ -405,16 +490,22 @@ open class FSIShareViewController: SLComposeServiceViewController {
         return getSharedMediaFile(forVideo: dst)
     }
 
-    private func handleFileItem(data: NSSecureCoding?) -> SharingFile? {
+    private func handleFileItem(data: NSSecureCoding?, provider: NSItemProvider? = nil) -> SharingFile? {
         if let url = data as? URL {
             guard let dst = destinationURL(for: getFileName(from: url, type: .file)),
                   copyFile(at: url, to: dst) else { return nil }
-            return SharingFile(value: dst.absoluteString, mimeType: url.mimeType(), thumbnail: nil, duration: nil, type: .file)
+            let mime = url.mimeType()
+            return SharingFile(value: dst.absoluteString, mimeType: mime, thumbnail: nil, duration: nil,
+                               type: mime == "text/vcard" || mime == "text/x-vcard" ? .contact : .file)
         } else if let raw = data as? Data {
-            guard let dst = destinationURL(for: "File_\(UUID().uuidString)") else { return nil }
+            // Bytes with no file behind them (a PDF or contact handed over in memory): give the copy
+            // a real name and extension, from what the sender called it and what type it declared.
+            let described = describe(provider)
+            guard let dst = destinationURL(for: described.name) else { return nil }
             do {
                 try raw.write(to: dst)
-                return SharingFile(value: dst.absoluteString, mimeType: "application/octet-stream", thumbnail: nil, duration: nil, type: .file)
+                return SharingFile(value: dst.absoluteString, mimeType: described.mime, thumbnail: nil, duration: nil,
+                                   type: described.mime == "text/vcard" ? .contact : .file)
             } catch {
                 log("handleFileItem write error: \(error)")
             }
@@ -422,11 +513,37 @@ open class FSIShareViewController: SLComposeServiceViewController {
         return nil
     }
 
+    // File name and mime type for in-memory data, from the provider's suggested name and its
+    // registered type identifiers.
+    private func describe(_ provider: NSItemProvider?) -> (name: String, mime: String) {
+        var ext: String?
+        var mime = "application/octet-stream"
+        if #available(iOS 14.0, *) {
+            for identifier in provider?.registeredTypeIdentifiers ?? [] {
+                if let type = UTType(identifier), let e = type.preferredFilenameExtension {
+                    ext = e
+                    mime = type.preferredMIMEType ?? mime
+                    break
+                }
+            }
+        }
+        var name = fsiSanitizedFileName(provider?.suggestedName) ?? "File_\(UUID().uuidString)"
+        if let ext = ext, !name.lowercased().hasSuffix("." + ext.lowercased()) { name += "." + ext }
+        return (name, mime)
+    }
+
     private func saveAndRedirect(message: String? = nil) {
         let ud = UserDefaults(suiteName: appGroupId)
         log("saveAndRedirect: appGroupId=\(appGroupId) ud=\(ud != nil ? "ok" : "NIL — App Group container unreachable")")
         if !sharedMedia.isEmpty {
-            if let data = try? JSONEncoder().encode(sharedMedia) {
+            // When the app is not opened, several shares can pile up before it is. Keep the
+            // earlier ones instead of replacing them.
+            var toSave = sharedMedia
+            if !opensHostApp, let existing = ud?.object(forKey: kUserDefaultsKey) as? Data,
+               let earlier = try? JSONDecoder().decode([SharingFile].self, from: existing) {
+                toSave = earlier + sharedMedia
+            }
+            if let data = try? JSONEncoder().encode(toSave) {
                 ud?.set(data, forKey: kUserDefaultsKey)
                 log("saveAndRedirect: wrote \(data.count) bytes / \(sharedMedia.count) item(s) to UserDefaults")
             } else {
@@ -436,6 +553,13 @@ open class FSIShareViewController: SLComposeServiceViewController {
         ud?.set(message, forKey: kUserDefaultsMessageKey)
         let synced = ud?.synchronize()
         log("saveAndRedirect: synchronize()=\(String(describing: synced))")
+        if !opensHostApp {
+            // Saved; the app picks it up when it is next on screen. Nothing to open.
+            log("saveAndRedirect: FSIOpenHostApp is off, closing without opening the app")
+            hideProgressOverlay()
+            completeAndExit()
+            return
+        }
         redirectToHostApp()
     }
 
@@ -557,6 +681,7 @@ open class FSIShareViewController: SLComposeServiceViewController {
             case .image: ex = "png"
             case .video: ex = "mp4"
             case .file: ex = "txt"
+            case .contact: ex = "vcf"
             case .text: ex = "txt"
             case .url: ex = "txt"
             }
@@ -564,10 +689,11 @@ open class FSIShareViewController: SLComposeServiceViewController {
         return ex ?? "bin"
     }
 
+    // The name comes from the sending app: it is sanitized (no separators, no "." / "..",
+    // no control characters) and replaced by a generated name when nothing usable is left.
     func getFileName(from url: URL, type: SharingFileType) -> String {
-        var name = url.lastPathComponent
-        if name.isEmpty { name = UUID().uuidString + "." + getExtension(from: url, type: type) }
-        return name
+        if let name = fsiSanitizedFileName(url.lastPathComponent) { return name }
+        return UUID().uuidString + "." + getExtension(from: url, type: type)
     }
 
     func copyFile(at srcURL: URL, to dstURL: URL) -> Bool {
@@ -683,7 +809,14 @@ open class FSIShareViewController: SLComposeServiceViewController {
             log("destinationURL: could not create \(dir.path): \(error)")
             return nil
         }
-        return dir.appendingPathComponent(name)
+        // Last line of defence: the copy must land directly inside its own folder, because
+        // copyFile removes an existing target before copying.
+        let target = dir.appendingPathComponent(fsiSanitizedFileName(name) ?? UUID().uuidString)
+        guard fsiIsDirectChild(target, of: dir) else {
+            log("destinationURL: refusing a name that leaves its folder: \(name.debugDescription)")
+            return nil
+        }
+        return target
     }
 
     private func removeStaleShares() {
@@ -737,6 +870,7 @@ extension URL {
 }
 
 extension NSItemProvider {
+    var isContact: Bool { return hasItemConformingToTypeIdentifier(UType.vcard) }
     var isImage: Bool { return hasItemConformingToTypeIdentifier(UType.image) }
     var isMovie: Bool { return hasItemConformingToTypeIdentifier(UType.movie) }
     var isText: Bool {
@@ -757,6 +891,9 @@ class SharingFile: Codable {
     var duration: Int?; // video duration in milliseconds
     var type: SharingFileType;
     var message: String? // post message
+    var title: String? // page title / subject that came with the share
+    var target: String? // which Share Extension received it
+    var mediaId: String? // never set on iOS (the extension is not given the Photos asset)
     
     enum CodingKeys: String, CodingKey {
         case value
@@ -765,16 +902,21 @@ class SharingFile: Codable {
         case duration
         case type
         case message
+        case title
+        case target
+        case mediaId
     }
     
     init(value: String, mimeType: String? = nil, thumbnail: String?, duration: Int?,
-         type: SharingFileType, message: String?=nil) {
+         type: SharingFileType, message: String?=nil, title: String? = nil, target: String? = nil) {
         self.value = value
         self.mimeType = mimeType
         self.thumbnail = thumbnail
         self.duration = duration
         self.type = type
         self.message = message
+        self.title = title
+        self.target = target
     }
     
     // Debug method to print out SharedMediaFile details in the console
@@ -790,6 +932,9 @@ enum SharingFileType: Int, Codable {
     case image
     case video
     case file
+    // 5 (web search) and 6 (other) exist only on the Dart side; the numbers are part of the
+    // contract with SharedMediaType in lib/model/sharing_file.dart.
+    case contact = 7
 }
 
 // Unified UTType → works on iOS 11–18
@@ -843,6 +988,14 @@ enum UType {
         }
     }
     
+    static var vcard: String {
+        if #available(iOS 14.0, *) {
+            return UTType.vCard.identifier
+        } else {
+            return "public.vcard"
+        }
+    }
+
     static var data: String {
         if #available(iOS 14.0, *) {
             return UTType.data.identifier

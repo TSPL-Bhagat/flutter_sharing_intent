@@ -1,19 +1,14 @@
 package com.techind.flutter_sharing_intent
 
-import android.app.SearchManager
+import android.app.Activity
+import android.app.Application
 import android.content.Context
 import android.content.Intent
-import android.graphics.Bitmap
-import android.media.MediaMetadataRetriever
-import android.media.ThumbnailUtils
 import android.net.Uri
-import android.os.Build
+import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
-import android.provider.MediaStore
 import android.util.Log
-import android.util.Size
-import android.webkit.URLUtil
 import androidx.annotation.NonNull
 import java.util.Objects
 import java.util.concurrent.ExecutorService
@@ -27,9 +22,9 @@ import io.flutter.plugin.common.MethodChannel.MethodCallHandler
 import io.flutter.plugin.common.MethodChannel.Result
 import org.json.JSONArray
 import org.json.JSONObject
-import java.io.File
-import java.io.FileOutputStream
-import java.net.URLConnection
+
+// Error code Dart receives (as a PlatformException) when files were shared but none could be read.
+private const val UNREADABLE_SHARE = "UNREADABLE_SHARE"
 
 private const val EVENTS_CHANNEL_MEDIA = "flutter_sharing_intent/events-sharing"
 
@@ -59,6 +54,8 @@ class FlutterSharingIntentPlugin: FlutterPlugin, ActivityAware, MethodCallHandle
   // [initialWaiter] and is answered as soon as processing finishes.
   private var initialLoading = false
   private var initialWaiter: Result? = null
+  // The launch share could not be read; reported to the next getInitialSharing().
+  private var initialUnreadable: String? = null
 
   // Debounce duplicate intents from Samsung and other OEM launchers that
   // deliver the same intent more than once within a short window.
@@ -71,8 +68,13 @@ class FlutterSharingIntentPlugin: FlutterPlugin, ActivityAware, MethodCallHandle
 
   private var eventSinkSharing: EventChannel.EventSink? = null
 
+  // Shares saved by SilentShareActivity that arrived while no Dart listener could take them.
+  private val queuedPending = ArrayList<JSONArray>()
+  private var lifecycleCallbacks: Application.ActivityLifecycleCallbacks? = null
+
   private var binding: ActivityPluginBinding? = null
   private lateinit var applicationContext: Context
+  private val parser by lazy { ShareIntentParser(applicationContext) }
 
   // Single thread keeps intents in arrival order.
   private var executor: ExecutorService? = null
@@ -96,12 +98,29 @@ class FlutterSharingIntentPlugin: FlutterPlugin, ActivityAware, MethodCallHandle
       pool.execute { runCatching { MyFileDirectory.cleanup(applicationContext) } }
     }
     setupCallbackChannels(flutterPluginBinding.binaryMessenger)
+    active = this
+    // A share saved by SilentShareActivity is handed over whenever the app comes to the front.
+    val callbacks = object : Application.ActivityLifecycleCallbacks {
+      override fun onActivityResumed(activity: Activity) = drainPending()
+      override fun onActivityCreated(activity: Activity, savedInstanceState: Bundle?) {}
+      override fun onActivityStarted(activity: Activity) {}
+      override fun onActivityPaused(activity: Activity) {}
+      override fun onActivityStopped(activity: Activity) {}
+      override fun onActivitySaveInstanceState(activity: Activity, outState: Bundle) {}
+      override fun onActivityDestroyed(activity: Activity) {}
+    }
+    lifecycleCallbacks = callbacks
+    (applicationContext as? Application)?.registerActivityLifecycleCallbacks(callbacks)
   }
 
   override fun onMethodCall(@NonNull call: MethodCall, @NonNull result: Result) {
     when (call.method) {
       "getInitialSharing" -> {
-        if (initialLoading) {
+        val unreadable = initialUnreadable
+        if (unreadable != null) {
+          initialUnreadable = null
+          result.error(UNREADABLE_SHARE, unreadable, null)
+        } else if (initialLoading) {
           // Launch intent is still being processed; answer when it is done.
           initialWaiter?.success(null)
           initialWaiter = result
@@ -154,11 +173,16 @@ class FlutterSharingIntentPlugin: FlutterPlugin, ActivityAware, MethodCallHandle
 
   override fun onDetachedFromEngine(@NonNull binding: FlutterPlugin.FlutterPluginBinding) {
     detached = true
+    if (active === this) active = null
+    lifecycleCallbacks?.let { (applicationContext as? Application)?.unregisterActivityLifecycleCallbacks(it) }
+    lifecycleCallbacks = null
+    queuedPending.clear()
     executor?.shutdown()
     executor = null
     initialWaiter?.success(null)
     initialWaiter = null
     initialLoading = false
+    initialUnreadable = null
     channel.setMethodCallHandler(null)
     initialSharing = null
     latestSharing = null
@@ -172,46 +196,32 @@ class FlutterSharingIntentPlugin: FlutterPlugin, ActivityAware, MethodCallHandle
 
       // Everything that touches the (cheap) intent extras is read here on the
       // calling thread; only the file work is moved to the background.
-      val job: (() -> JSONArray?)? = when (intent.action) {
-        Intent.ACTION_SEND, Intent.ACTION_SEND_MULTIPLE -> {
-          val uris = getStreamUris(intent)
-          val texts = getSharedTexts(intent)
-          // text/* (or untyped) shares list the text first; media shares list files first.
-          val textFirst = intent.type == null || intent.type?.startsWith("text") == true
-          if (isDuplicate(intent, uris, texts)) return
-          ({ buildSharedItems(uris, texts, textFirst) })
-        }
-        // Explicit handler for URL intents — produces MediaType.URL.
-        Intent.ACTION_VIEW -> {
-          val data = intent.dataString
-          if (isDuplicate(intent, emptyList(), listOfNotNull(data))) return
-          ({ singleItem(data, MediaType.URL) })
-        }
-        // Explicit handler for web-search intents — produces MediaType.WEB_SEARCH.
-        Intent.ACTION_WEB_SEARCH -> {
-          val query = intent.getStringExtra(SearchManager.QUERY)
-          if (isDuplicate(intent, emptyList(), listOfNotNull(query))) return
-          ({ singleItem(query, MediaType.WEB_SEARCH) })
-        }
-        else -> null
-      }
-      if (job == null) return
+      val request = parser.read(intent) ?: return
+      if (isDuplicate(intent, request.uris, request.texts)) return
       val pool = executor ?: return
+      val target = parser.resolveTarget(intent, binding?.activity?.componentName)
 
       intent.putExtra(EXTRA_CONSUMED, true)
       Log.d(TAG, "handleIntent ==>> ${intent.action}, ${intent.type}")
-      FSILogger.log(applicationContext, "handleIntent action=${intent.action} type=${intent.type} initial=$initial", TAG)
+      FSILogger.log(applicationContext, "handleIntent action=${intent.action} type=${intent.type} initial=$initial target=$target", TAG)
 
       if (initial) initialLoading = true
       pool.execute {
+        var unreadable: String? = null
         val value = try {
-          job()
+          parser.build(request, target)
+        } catch (e: ShareIntentParser.UnreadableShareException) {
+          unreadable = e.message ?: "The shared content could not be read"
+          FSILogger.log(applicationContext, "handleIntent: $unreadable", TAG)
+          null
         } catch (e: Throwable) {
           Log.e(TAG, "handleIntent: processing failed", e)
           FSILogger.log(applicationContext, "handleIntent processing failed: $e", TAG)
           null
         }
-        mainHandler.post { deliver(value, initial) }
+        mainHandler.post {
+          if (unreadable != null) deliverUnreadable(unreadable, initial) else deliver(value, initial)
+        }
       }
     } catch (e: Exception) {
       // A malformed share must never take the host app down at launch.
@@ -235,6 +245,18 @@ class FlutterSharingIntentPlugin: FlutterPlugin, ActivityAware, MethodCallHandle
   }
 
   // Runs on the main thread, after the intent has been processed.
+  private fun deliverUnreadable(message: String, initial: Boolean) {
+    if (detached) return
+    if (initial) {
+      initialLoading = false
+      val waiter = initialWaiter
+      initialWaiter = null
+      if (waiter != null) waiter.error(UNREADABLE_SHARE, message, null) else initialUnreadable = message
+    } else {
+      eventSinkSharing?.error(UNREADABLE_SHARE, message, null)
+    }
+  }
+
   private fun deliver(value: JSONArray?, initial: Boolean) {
     if (detached) return
     if (initial) {
@@ -263,139 +285,32 @@ class FlutterSharingIntentPlugin: FlutterPlugin, ActivityAware, MethodCallHandle
     }
   }
 
-  private fun singleItem(value: String?, type: MediaType): JSONArray? {
-    if (value == null) return null
-    return JSONArray().put(JSONObject().put("value", value).put("type", type.ordinal))
-  }
-
-  // Combines file uris and text into one array so apps receive every shared item.
-  private fun buildSharedItems(uris: List<Uri>, texts: List<String>, textFirst: Boolean): JSONArray? {
-    val files = uris.mapNotNull { uriToJson(it) }
-    val textItems = texts.map { text ->
-      JSONObject().put("value", text).put("type", getTypeForTextAndUrl(text))
-    }
-    val merged = JSONArray()
-    (if (textFirst) textItems + files else files + textItems).forEach { merged.put(it) }
-    return if (merged.length() > 0) merged else null
-  }
-
-  // One failing item (revoked permission, unreadable provider, corrupt video, ...)
-  // is skipped and logged instead of failing the whole share.
-  private fun uriToJson(uri: Uri): JSONObject? {
-    return try {
-      val path = MyFileDirectory.getAbsolutePath(applicationContext, uri) ?: return null
-      val mimeType = applicationContext.contentResolver.getType(uri)
-        ?: URLConnection.guessContentTypeFromName(path)
-      val type = getMediaType(path, mimeType)
-      JSONObject()
-        .put("value", path)
-        .put("type", type.ordinal)
-        .apply { mimeType?.let { put("mimeType", it) } }
-        .apply { getThumbnail(path, type)?.let { put("thumbnail", it) } }
-        .apply { getDuration(path, type)?.let { put("duration", it) } }
-    } catch (e: Exception) {
-      Log.w(TAG, "Skipping shared item that could not be read", e)
-      FSILogger.log(applicationContext, "skipped shared item: $e", TAG)
-      null
-    }
-  }
-
-  private fun getStreamUris(intent: Intent): List<Uri> {
-    return when (intent.action) {
-      Intent.ACTION_SEND -> {
-        val uri = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-          intent.getParcelableExtra(Intent.EXTRA_STREAM, Uri::class.java)
-        } else {
-          @Suppress("DEPRECATION")
-          intent.getParcelableExtra<Uri>(Intent.EXTRA_STREAM)
+  // Shares saved by SilentShareActivity. Runs on the plugin's single thread (so a share is never
+  // read twice), then hands the result to the main thread.
+  private fun drainPending() {
+    val pool = executor ?: return
+    try {
+      pool.execute {
+        val shares = try {
+          PendingShares.drain(applicationContext)
+        } catch (e: Throwable) {
+          Log.w(TAG, "Could not read pending shares", e)
+          emptyList()
         }
-        listOfNotNull(uri)
+        if (shares.isNotEmpty()) mainHandler.post { deliverPending(shares) }
       }
-      Intent.ACTION_SEND_MULTIPLE -> {
-        val uris = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-          intent.getParcelableArrayListExtra(Intent.EXTRA_STREAM, Uri::class.java)
-        } else {
-          @Suppress("DEPRECATION")
-          intent.getParcelableArrayListExtra<Uri>(Intent.EXTRA_STREAM)
-        }
-        uris?.filterNotNull() ?: emptyList()
-      }
-      else -> emptyList()
+    } catch (e: java.util.concurrent.RejectedExecutionException) {
+      // Engine is shutting down.
     }
   }
 
-  // EXTRA_TEXT is a CharSequence: apps such as Gmail, Docs and Keep send a
-  // Spanned text, for which getStringExtra() returns null and the text would be lost.
-  private fun getSharedTexts(intent: Intent): List<String> {
-    val single = intent.getCharSequenceExtra(Intent.EXTRA_TEXT)?.toString()
-    if (single != null) return if (single.isEmpty()) emptyList() else listOf(single)
-    return intent.getCharSequenceArrayListExtra(Intent.EXTRA_TEXT)
-      ?.mapNotNull { it?.toString()?.takeIf { text -> text.isNotEmpty() } }
-      ?: emptyList()
-  }
-
-  // To get type for text and url only
-  // It will return MediaType.URL.ordinal if text is valid url other will return MediaType.TEXT.ordinal
-  fun getTypeForTextAndUrl( value: String?) : Int
-  {
-    return if (value == null || !URLUtil.isValidUrl(value)) MediaType.TEXT.ordinal else MediaType.URL.ordinal;
-  }
-
-  // Called only for files shared via EXTRA_STREAM (not inline text or URL intents).
-  // Text-MIME files (e.g. .txt / "text/plain") are classified as FILE so callers
-  // receive a resolvable path rather than a null text payload; inline text is
-  // handled by getSharedTexts() and URL/web-search by handleIntent() directly.
-  // [mimeType] (from the ContentResolver) wins over a guess from the file name,
-  // which matters for files saved without an extension.
-  internal fun getMediaType(path: String?, mimeType: String? = null): MediaType {
-    val resolved = mimeType ?: path?.let { URLConnection.guessContentTypeFromName(it) }
-    return when {
-      resolved?.startsWith("image") == true -> MediaType.IMAGE
-      resolved?.startsWith("video") == true -> MediaType.VIDEO
-      else -> MediaType.FILE
+  private fun deliverPending(shares: List<JSONArray>) {
+    if (detached) return
+    FSILogger.log(applicationContext, "pending: delivering ${shares.size} saved share(s)", TAG)
+    val sink = eventSinkSharing
+    for (share in shares) {
+      if (sink != null) sink.success(share.toString()) else queuedPending.add(share)
     }
-  }
-
-  private fun getThumbnail(path: String, type: MediaType): String? {
-    if (type != MediaType.VIDEO) return null // get video thumbnail only
-
-    return try {
-      val videoFile = File(path)
-      val bitmap = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-        ThumbnailUtils.createVideoThumbnail(videoFile, Size(512, 384), null)
-      } else {
-        @Suppress("DEPRECATION")
-        ThumbnailUtils.createVideoThumbnail(path, MediaStore.Video.Thumbnails.MINI_KIND)
-      } ?: return null
-      val targetFile = MyFileDirectory.newCacheFile(applicationContext, "${videoFile.name}.png")
-      try {
-        FileOutputStream(targetFile).use { out -> bitmap.compress(Bitmap.CompressFormat.PNG, 100, out) }
-      } finally {
-        bitmap.recycle()
-      }
-      targetFile.path
-    } catch (e: Exception) {
-      Log.w(TAG, "Could not create video thumbnail", e)
-      null
-    }
-  }
-
-  private fun getDuration(path: String, type: MediaType): Long? {
-    if (type != MediaType.VIDEO) return null // get duration for video only
-    val retriever = MediaMetadataRetriever()
-    return try {
-      retriever.setDataSource(path)
-      retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_DURATION)?.toLongOrNull()
-    } catch (e: Exception) {
-      Log.w(TAG, "Could not read video duration", e)
-      null
-    } finally {
-      retriever.release()
-    }
-  }
-
-  enum class MediaType {
-    TEXT, URL, IMAGE, VIDEO, FILE, WEB_SEARCH ;
   }
 
   override fun onNewIntent(intent: Intent): Boolean {
@@ -439,6 +354,8 @@ class FlutterSharingIntentPlugin: FlutterPlugin, ActivityAware, MethodCallHandle
           events.success(pending.toString())
           latestSharing = null
         }
+        queuedPending.forEach { events.success(it.toString()) }
+        queuedPending.clear()
       }
     }
   }
@@ -450,5 +367,13 @@ class FlutterSharingIntentPlugin: FlutterPlugin, ActivityAware, MethodCallHandle
     }
   }
 
+  companion object {
+    @Volatile
+    private var active: FlutterSharingIntentPlugin? = null
 
+    /** Called by [SilentShareActivity] once a share is saved, to wake a running engine. */
+    internal fun onPendingSaved() {
+      active?.drainPending()
+    }
+  }
 }

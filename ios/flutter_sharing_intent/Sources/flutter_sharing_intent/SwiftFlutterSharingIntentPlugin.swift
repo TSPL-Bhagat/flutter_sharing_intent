@@ -1,5 +1,6 @@
 import Flutter
 import UIKit
+import UniformTypeIdentifiers
 
 public class SwiftFlutterSharingIntentPlugin: NSObject, FlutterStreamHandler, FlutterPlugin, FlutterSceneLifeCycleDelegate {
     static let kEventsChannelMedia = "\(kAppChannel)/events-sharing";
@@ -116,6 +117,7 @@ public class SwiftFlutterSharingIntentPlugin: NSObject, FlutterStreamHandler, Fl
             if (hasSameSchemePrefix(url: url)) {
                 return handleUrl(url: url, setInitialData: true)
             }
+            _ = handleOpenInFiles([url], setInitialData: true)
             return true
         } else if let activityDictionary = launchOptions[UIApplication.LaunchOptionsKey.userActivityDictionary] as? [AnyHashable: Any] {
             // Handle multiple URLs shared in
@@ -159,7 +161,7 @@ public class SwiftFlutterSharingIntentPlugin: NSObject, FlutterStreamHandler, Fl
         if (hasSameSchemePrefix(url: url)) {
             return handleUrl(url: url, setInitialData: false)
         }
-        return false
+        return handleOpenInFiles([url], setInitialData: false)
     }
     
     // This function is called by other modules like Firebase DeepLinks.
@@ -187,24 +189,23 @@ public class SwiftFlutterSharingIntentPlugin: NSObject, FlutterStreamHandler, Fl
 
     // connectionOptions is nullable per FlutterSceneLifeCycleDelegate protocol (another plugin
     // may have already consumed it, in which case it arrives as nil).
+    //
+    // Return true ONLY when this connection carried our own share URL. Flutter treats true as
+    // "a plugin handled it" and then skips deep linking for the connection, so claiming
+    // unrelated URLs (universal links, widget URLs) or a plain launch would silently break the
+    // host app's cold-start routing.
     public func scene(_ scene: UIScene, willConnectTo session: UISceneSession, options connectionOptions: UIScene.ConnectionOptions?) -> Bool {
         guard let connectionOptions = connectionOptions else { return false }
-        if let urlContext = connectionOptions.urlContexts.first {
-            let url = urlContext.url
-            if hasSameSchemePrefix(url: url) {
-                return handleUrl(url: url, setInitialData: true)
-            }
-            return true
+        for urlContext in connectionOptions.urlContexts where hasSameSchemePrefix(url: urlContext.url) {
+            return handleUrl(url: urlContext.url, setInitialData: true)
         }
         for userActivity in connectionOptions.userActivities {
-            if let url = userActivity.webpageURL {
-                if hasSameSchemePrefix(url: url) {
-                    return handleUrl(url: url, setInitialData: true)
-                }
-                return true
+            if let url = userActivity.webpageURL, hasSameSchemePrefix(url: url) {
+                return handleUrl(url: url, setInitialData: true)
             }
         }
-        return true
+        // "Open in" a file (Files app, another app's share sheet) on a cold start.
+        return handleOpenInFiles(connectionOptions.urlContexts.map { $0.url }, setInitialData: true)
     }
 
     // Scene counterpart of applicationDidBecomeActive: once a host app adopts
@@ -220,7 +221,7 @@ public class SwiftFlutterSharingIntentPlugin: NSObject, FlutterStreamHandler, Fl
                 return handleUrl(url: urlContext.url, setInitialData: false)
             }
         }
-        return false
+        return handleOpenInFiles(URLContexts.map { $0.url }, setInitialData: false)
     }
 
     public func scene(_ scene: UIScene, continue userActivity: NSUserActivity) -> Bool {
@@ -252,18 +253,12 @@ public class SwiftFlutterSharingIntentPlugin: NSObject, FlutterStreamHandler, Fl
                        thumbnail: getAbsolutePath(for: $0.thumbnail),
                        duration: $0.duration,
                        type: $0.type,
-                       message: message
+                       message: message,
+                       title: $0.title,
+                       target: $0.target
                    )
                }
-               latestSharing = sharedMediaFiles
-               if(setInitialData) {
-                   initialSharing = latestSharing
-               }
-               if let sink = eventSinkMedia {
-                   sink(toJson(data: latestSharing))
-                   // Delivered; don't replay it if the Dart side re-subscribes later.
-                   latestSharing = nil
-               }
+               publish(sharedMediaFiles, setInitialData: setInitialData)
 
                // Clear the App Group entry now that it has been delivered, so an
                // unrelated future launch (e.g. applicationDidBecomeActive firing on
@@ -276,6 +271,76 @@ public class SwiftFlutterSharingIntentPlugin: NSObject, FlutterStreamHandler, Fl
            return true
        }
     
+    // Hands shared files to Dart: kept for getInitialSharing() when asked, sent to a listening stream
+    // at once, otherwise kept until the first listener arrives.
+    private func publish(_ files: [SharingFile], setInitialData: Bool) {
+        latestSharing = files
+        if setInitialData {
+            initialSharing = latestSharing
+        }
+        if let sink = eventSinkMedia {
+            sink(toJson(data: latestSharing))
+            // Delivered; don't replay it if the Dart side re-subscribes later.
+            latestSharing = nil
+        }
+    }
+
+    // MARK: - "Open in" files
+    // A file handed to the app by the Files app or another app's "Open in" / share sheet arrives as a
+    // file:// URL. It is only treated as a share when the host app declares it opens documents
+    // (`CFBundleDocumentTypes` in Info.plist), so apps that never asked for files are not affected.
+    // Returns true only when at least one file was taken.
+    private func handleOpenInFiles(_ urls: [URL], setInitialData: Bool) -> Bool {
+        guard Bundle.main.object(forInfoDictionaryKey: "CFBundleDocumentTypes") != nil else { return false }
+        let files = urls.filter { $0.isFileURL }.compactMap { copyOpenedFile($0) }
+        guard !files.isEmpty else { return false }
+        FSILogger.shared.log("handleOpenInFiles: \(files.count) file(s)", tag: "Plugin")
+        publish(files, setInitialData: setInitialData)
+        return true
+    }
+
+    // The file belongs to another app (security-scoped), so it is copied into this app's cache, in
+    // its own folder, under a sanitised name; the original is never modified.
+    private func copyOpenedFile(_ url: URL) -> SharingFile? {
+        let scoped = url.startAccessingSecurityScopedResource()
+        defer { if scoped { url.stopAccessingSecurityScopedResource() } }
+
+        guard let caches = FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask).first else { return nil }
+        let dir = caches
+            .appendingPathComponent("FSIShares", isDirectory: true)
+            .appendingPathComponent(UUID().uuidString, isDirectory: true)
+        let target = dir.appendingPathComponent(fsiSanitizedFileName(url.lastPathComponent) ?? UUID().uuidString)
+        guard fsiIsDirectChild(target, of: dir) else { return nil }
+
+        var copied = false
+        var coordinationError: NSError?
+        NSFileCoordinator().coordinate(readingItemAt: url, options: [], error: &coordinationError) { readable in
+            do {
+                try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+                try FileManager.default.copyItem(at: readable, to: target)
+                copied = true
+            } catch {
+                FSILogger.shared.log("copyOpenedFile: \(error)", tag: "Plugin")
+            }
+        }
+        if let coordinationError = coordinationError {
+            FSILogger.shared.log("copyOpenedFile coordination error: \(coordinationError)", tag: "Plugin")
+        }
+        guard copied else { return nil }
+
+        let mime = target.mimeType()
+        return SharingFile(value: target.absoluteString, mimeType: mime, thumbnail: nil, duration: nil,
+                           type: Self.sharingType(for: target, mime: mime))
+    }
+
+    private static func sharingType(for url: URL, mime: String) -> SharingFileType {
+        if mime == "text/vcard" || mime == "text/x-vcard" { return .contact }
+        guard #available(iOS 14.0, *), let type = UTType(filenameExtension: url.pathExtension) else { return .file }
+        if type.conforms(to: .image) { return .image }
+        if type.conforms(to: .movie) { return .video }
+        return .file
+    }
+
     public func onListen(withArguments arguments: Any?, eventSink events: @escaping FlutterEventSink) -> FlutterError? {
         guard let argument = arguments as? String else {
             return FlutterError.init(code: "INVALID_ARGUMENT", message: "Invalid argument passed", details: nil);

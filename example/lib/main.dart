@@ -51,6 +51,9 @@ class _MyAppState extends State<MyApp> {
 
   void _handleSharedFiles(List<SharedFile> sharedFiles) {
     for (final file in sharedFiles) {
+      if (kDebugMode) {
+        print("Shared item: $file");
+      }
       switch (file.type) {
         case SharedMediaType.URL:
           if (kDebugMode) {

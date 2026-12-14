@@ -5,6 +5,12 @@ import 'package:flutter_sharing_intent/model/sharing_file.dart';
 
 import 'flutter_sharing_intent_platform_interface.dart';
 
+// Flutter registers the Windows / Linux implementation (plain Dart, uses dart:io) from this library.
+// The stub keeps web builds, which have no dart:io, free of it.
+export 'src/desktop_export_stub.dart'
+    if (dart.library.io) 'flutter_sharing_intent_desktop.dart'
+    show FlutterSharingIntentDesktop;
+
 class FlutterSharingIntent {
   static FlutterSharingIntent instance = FlutterSharingIntent._();
   factory FlutterSharingIntent() => instance;
@@ -39,7 +45,8 @@ class FlutterSharingIntent {
   /// the first listener is kept and delivered to it. Because it consumes the
   /// launch content itself, do not also call [getInitialSharing] for the same
   /// data. Empty updates are not emitted.
-  Stream<List<SharedFile>> get sharedFiles => _sharedFiles ??= _createSharedFiles();
+  Stream<List<SharedFile>> get sharedFiles =>
+      _sharedFiles ??= _createSharedFiles();
 
   Stream<List<SharedFile>> _createSharedFiles() {
     late final StreamController<List<SharedFile>> controller;
@@ -65,7 +72,9 @@ class FlutterSharingIntent {
         if (current != generation || !controller.hasListener) return;
 
         // A failed start-up read is reported, but must not stop later shares.
-        if (initialError != null) controller.addError(initialError, initialStackTrace);
+        if (initialError != null) {
+          controller.addError(initialError, initialStackTrace);
+        }
         if (initial.isNotEmpty) controller.add(initial);
         subscription = getMediaStream()
             .where((files) => files.isNotEmpty)
@@ -118,6 +127,20 @@ class FlutterSharingIntent {
   Stream<List<SharedFile>> getMediaStream() {
     _streamMedia ??= FlutterSharingIntentPlatform.instance.getMediaStream();
     return _streamMedia!;
+  }
+
+  /// Windows and Linux only (ignored elsewhere): hand over the arguments the app was started with,
+  /// so files the user opened with the app (and links passed on the command line) arrive through
+  /// [sharedFiles] like a share on mobile. Call it from `main` before `runApp`:
+  ///
+  /// ```dart
+  /// void main(List<String> args) {
+  ///   FlutterSharingIntent.instance.handleLaunchArguments(args);
+  ///   runApp(const MyApp());
+  /// }
+  /// ```
+  void handleLaunchArguments(List<String> arguments) {
+    FlutterSharingIntentPlatform.instance.setLaunchArguments(arguments);
   }
 
   /// Returns the accumulated native-side debug log (attachment processing,

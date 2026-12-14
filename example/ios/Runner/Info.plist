@@ -86,5 +86,22 @@
     <key>NSPhotoLibraryUsageDescription</key>
     <string>To share photos, please allow permission to access your photo library.</string>
     
+	<!-- OPEN IN: lets the app appear in "Open in..." / the Files app for any file. Files opened this
+	     way arrive in sharedFiles like a share. Narrow "public.item" to the types you really handle. -->
+	<key>CFBundleDocumentTypes</key>
+	<array>
+		<dict>
+			<key>CFBundleTypeName</key>
+			<string>Any file</string>
+			<key>CFBundleTypeRole</key>
+			<string>Viewer</string>
+			<key>LSHandlerRank</key>
+			<string>Alternate</string>
+			<key>LSItemContentTypes</key>
+			<array>
+				<string>public.item</string>
+			</array>
+		</dict>
+	</array>
 </dict>
 </plist>

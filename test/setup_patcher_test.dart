@@ -63,7 +63,11 @@ void main() {
 
     test('adds launchMode when it is missing', () {
       final r = patchAndroidManifest(
-          _defaultManifest.replaceAll('            android:launchMode="singleTop"\n', ''));
+        _defaultManifest.replaceAll(
+          '            android:launchMode="singleTop"\n',
+          '',
+        ),
+      );
       expect(r.content, contains('android:launchMode="singleTask"'));
     });
 
@@ -73,7 +77,10 @@ void main() {
 
       expect(twice.changed, isFalse);
       expect(twice.content, once.content);
-      expect('android.intent.action.SEND"'.allMatches(twice.content), hasLength(1));
+      expect(
+        'android.intent.action.SEND"'.allMatches(twice.content),
+        hasLength(1),
+      );
     });
 
     test('keeps an existing SEND filter and only fixes launchMode', () {

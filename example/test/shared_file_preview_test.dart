@@ -45,6 +45,42 @@ void main() {
     expect(find.byType(Image), findsOneWidget);
   });
 
+  testWidgets('a shared link shows its page title', (tester) async {
+    await tester.pumpWidget(_wrap(SharedFile(
+        value: 'https://example.com',
+        type: SharedMediaType.URL,
+        title: 'Example Domain')));
+    expect(find.text('https://example.com'), findsOneWidget);
+    expect(find.text('Example Domain'), findsOneWidget);
+  });
+
+  testWidgets('target and media id are shown when present', (tester) async {
+    await tester.pumpWidget(_wrap(SharedFile(
+        value: 'hello',
+        type: SharedMediaType.TEXT,
+        target: 'notes',
+        mediaId: '42')));
+    expect(find.text('target: notes · media id: 42'), findsOneWidget);
+  });
+
+  testWidgets('a shared contact shows name, phone and email', (tester) async {
+    final dir = Directory.systemTemp.createTempSync('fsi_contact_preview');
+    addTearDown(() => dir.deleteSync(recursive: true));
+    final vcf = File('${dir.path}/ada.vcf')
+      ..writeAsStringSync('BEGIN:VCARD\nVERSION:3.0\nFN:Ada Lovelace\nORG:Analytical Engines\n'
+          'TEL;TYPE=CELL:+44 20 7946 0000\nEMAIL:ada@example.com\nEND:VCARD\n');
+    // Real file I/O: it only completes outside the test's fake clock.
+    await tester.runAsync(() async {
+      await tester.pumpWidget(
+          _wrap(SharedFile(value: vcf.path, type: SharedMediaType.CONTACT)));
+      await Future.delayed(const Duration(milliseconds: 200));
+    });
+    await tester.pump();
+    expect(find.text('Ada Lovelace'), findsOneWidget);
+    expect(find.textContaining('+44 20 7946 0000 (cell)'), findsOneWidget);
+    expect(find.textContaining('ada@example.com'), findsOneWidget);
+  });
+
   test('formatters', () {
     expect(formatDuration(3723000), '1:02:03');
     expect(formatDuration(5000), '0:05');

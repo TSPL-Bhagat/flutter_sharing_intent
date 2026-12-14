@@ -29,12 +29,12 @@ Pod::Spec.new do |s|
   s.pod_target_xcconfig = {
     'DEFINES_MODULE' => 'YES',
     'CLANG_ENABLE_EXPLICIT_MODULES' => 'NO',
-    'SWIFT_EXPLICIT_MODULES_ENABLED' => 'NO',
+    'SWIFT_ENABLE_EXPLICIT_MODULES' => 'NO',
   }
 
   s.user_target_xcconfig = {
     'CLANG_ENABLE_EXPLICIT_MODULES' => 'NO',
-    'SWIFT_EXPLICIT_MODULES_ENABLED' => 'NO',
+    'SWIFT_ENABLE_EXPLICIT_MODULES' => 'NO',
   }
 
   # Add resource bundle for Apple manifest policy

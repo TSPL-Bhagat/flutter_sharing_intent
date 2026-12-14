@@ -7,7 +7,12 @@
 
 /// Outcome of patching one file.
 class PatchResult {
-  const PatchResult(this.content, this.notes, {this.changed = false, this.ok = true});
+  const PatchResult(
+    this.content,
+    this.notes, {
+    this.changed = false,
+    this.ok = true,
+  });
 
   /// The (possibly unchanged) file content.
   final String content;
@@ -36,11 +41,9 @@ PatchResult patchAndroidManifest(String xml) {
       .where((m) => m.group(0)!.contains('android.intent.action.MAIN'))
       .firstOrNull;
   if (activity == null) {
-    return PatchResult(
-      xml,
-      ['Could not find the launcher activity (the one with the MAIN action).'],
-      ok: false,
-    );
+    return PatchResult(xml, [
+      'Could not find the launcher activity (the one with the MAIN action).',
+    ], ok: false);
   }
 
   var block = activity.group(0)!;
@@ -49,15 +52,25 @@ PatchResult patchAndroidManifest(String xml) {
   // --- launchMode -----------------------------------------------------------
   final openTagEnd = block.indexOf('>');
   var openTag = block.substring(0, openTagEnd);
-  final launchMode = RegExp(r'android:launchMode\s*=\s*"([^"]*)"').firstMatch(openTag);
+  final launchMode = RegExp(
+    r'android:launchMode\s*=\s*"([^"]*)"',
+  ).firstMatch(openTag);
   if (launchMode == null) {
-    openTag = openTag.replaceFirst('<activity', '<activity android:launchMode="singleTask"');
+    openTag = openTag.replaceFirst(
+      '<activity',
+      '<activity android:launchMode="singleTask"',
+    );
     notes.add('Set android:launchMode="singleTask" on the launcher activity.');
   } else if (launchMode.group(1) != 'singleTask') {
     openTag = openTag.replaceRange(
-        launchMode.start, launchMode.end, 'android:launchMode="singleTask"');
-    notes.add('Changed android:launchMode from "${launchMode.group(1)}" to "singleTask" '
-        '(needed so a share reaches the running app instead of opening a second copy).');
+      launchMode.start,
+      launchMode.end,
+      'android:launchMode="singleTask"',
+    );
+    notes.add(
+      'Changed android:launchMode from "${launchMode.group(1)}" to "singleTask" '
+      '(needed so a share reaches the running app instead of opening a second copy).',
+    );
   } else {
     notes.add('launchMode is already singleTask.');
   }
@@ -71,7 +84,9 @@ PatchResult patchAndroidManifest(String xml) {
     final lineStart = block.lastIndexOf('\n', closeIdx) + 1;
     final activityLineStart = xml.lastIndexOf('\n', activity.start) + 1;
     final activityIndent = xml.substring(activityLineStart, activity.start);
-    final indent = RegExp(r'^[ \t]*$').hasMatch(activityIndent) ? activityIndent : '';
+    final indent = RegExp(r'^[ \t]*$').hasMatch(activityIndent)
+        ? activityIndent
+        : '';
     final child = '$indent    ';
     final snippet = <String>[
       '$child<!-- $_androidMarker: receive shared text, URLs, images, videos and any file.',
@@ -107,7 +122,9 @@ const String _iosScheme = 'SharingMedia-\$(PRODUCT_BUNDLE_IDENTIFIER)';
 /// `Info.plist`. The Share Extension opens the app through that scheme.
 PatchResult patchIosInfoPlist(String plist) {
   if (plist.contains('SharingMedia-')) {
-    return PatchResult(plist, ['The SharingMedia URL scheme is already registered.']);
+    return PatchResult(plist, [
+      'The SharingMedia URL scheme is already registered.',
+    ]);
   }
   final nl = plist.contains('\r\n') ? '\r\n' : '\n';
   final unit = plist.contains('\n\t<key>') ? '\t' : '    ';
@@ -137,18 +154,24 @@ PatchResult patchIosInfoPlist(String plist) {
     final keyIndent = plist.substring(lineStart, keyIdx);
     final base = RegExp(r'^[ \t]*$').hasMatch(keyIndent) ? keyIndent : '';
 
-    if (emptyArray != null && (openArray == null || emptyArray.start < openArray.start)) {
+    if (emptyArray != null &&
+        (openArray == null || emptyArray.start < openArray.start)) {
       final at = keyIdx + emptyArray.start;
       final body = render('$base$unit', urlTypeDict);
       return PatchResult(
-        plist.replaceRange(at, keyIdx + emptyArray.end, '<array>$nl$body$nl$base</array>'),
+        plist.replaceRange(
+          at,
+          keyIdx + emptyArray.end,
+          '<array>$nl$body$nl$base</array>',
+        ),
         ['Added the SharingMedia URL scheme to CFBundleURLTypes.'],
         changed: true,
       );
     }
     if (openArray == null) {
-      return PatchResult(plist, ['CFBundleURLTypes is not an array; add the URL scheme manually.'],
-          ok: false);
+      return PatchResult(plist, [
+        'CFBundleURLTypes is not an array; add the URL scheme manually.',
+      ], ok: false);
     }
     final insertAt = keyIdx + openArray.end;
     final body = render('$base$unit', urlTypeDict);
@@ -162,23 +185,26 @@ PatchResult patchIosInfoPlist(String plist) {
   // No URL types yet: add the whole key before the root </dict>.
   final rootClose = plist.lastIndexOf('</dict>');
   if (rootClose < 0 || !plist.substring(rootClose).contains('</plist>')) {
-    return PatchResult(plist, ['Unrecognised Info.plist layout; add CFBundleURLTypes manually.'],
-        ok: false);
+    return PatchResult(plist, [
+      'Unrecognised Info.plist layout; add CFBundleURLTypes manually.',
+    ], ok: false);
   }
   final lineStart = plist.lastIndexOf('\n', rootClose) + 1;
   final closeIndent = plist.substring(lineStart, rootClose);
-  final base = RegExp(r'^[ \t]*$').hasMatch(closeIndent) ? '$closeIndent$unit' : unit;
+  final base = RegExp(r'^[ \t]*$').hasMatch(closeIndent)
+      ? '$closeIndent$unit'
+      : unit;
   final block = render(base, [
     [0, '<key>CFBundleURLTypes</key>'],
     [0, '<array>'],
     ...urlTypeDict.map((l) => [(l[0] as int) + 1, l[1]]),
     [0, '</array>'],
   ]);
-  final insertAt = RegExp(r'^[ \t]*$').hasMatch(closeIndent) ? lineStart : rootClose;
+  final insertAt = RegExp(r'^[ \t]*$').hasMatch(closeIndent)
+      ? lineStart
+      : rootClose;
   final text = insertAt == lineStart ? '$block$nl' : '$nl$block$nl';
-  return PatchResult(
-    plist.replaceRange(insertAt, insertAt, text),
-    ['Added the SharingMedia URL scheme (CFBundleURLTypes).'],
-    changed: true,
-  );
+  return PatchResult(plist.replaceRange(insertAt, insertAt, text), [
+    'Added the SharingMedia URL scheme (CFBundleURLTypes).',
+  ], changed: true);
 }

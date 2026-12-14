@@ -61,6 +61,13 @@
             </intent-filter>
 
 
+            <!--TODO: Add this filter, if you want mailto: links to arrive as shares-->
+            <intent-filter>
+                <action android:name="android.intent.action.SENDTO" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <data android:scheme="mailto" />
+            </intent-filter>
+
             <!--TODO: Add this filter, if you want to support sharing any type of files-->
             <intent-filter>
                 <action android:name="android.intent.action.SEND" />
@@ -74,6 +81,51 @@
                 <category android:name="android.intent.category.DEFAULT" />
                 <data android:mimeType="*/*" />
             </intent-filter>
+        </activity>
+
+        <!-- MULTIPLE SHARE TARGETS: a second entry in the share sheet that opens the same activity.
+             The TARGET meta-data value is delivered as SharedFile.target, so the app can tell which
+             entry the user picked. Add as many aliases as you need, each with its own label. -->
+        <activity-alias
+            android:name=".NotesShareAlias"
+            android:targetActivity=".MainActivity"
+            android:label="Send to Notes"
+            android:exported="true">
+            <intent-filter>
+                <action android:name="android.intent.action.SEND" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <data android:mimeType="text/*" />
+            </intent-filter>
+            <intent-filter>
+                <action android:name="android.intent.action.SEND" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <data android:mimeType="image/*" />
+            </intent-filter>
+            <meta-data android:name="com.techind.flutter_sharing_intent.TARGET" android:value="notes" />
+        </activity-alias>
+
+        <!-- SHARE WITHOUT OPENING THE APP: the plugin's own activity saves the content and closes
+             at once. The app gets it from sharedFiles the next time it is on screen. -->
+        <activity
+            android:name="com.techind.flutter_sharing_intent.SilentShareActivity"
+            android:label="Save for later"
+            android:exported="true"
+            android:theme="@android:style/Theme.Translucent.NoTitleBar"
+            android:excludeFromRecents="true"
+            android:taskAffinity=""
+            android:noHistory="true">
+            <intent-filter>
+                <action android:name="android.intent.action.SEND" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <data android:mimeType="*/*" />
+            </intent-filter>
+            <intent-filter>
+                <action android:name="android.intent.action.SEND_MULTIPLE" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <data android:mimeType="*/*" />
+            </intent-filter>
+            <meta-data android:name="com.techind.flutter_sharing_intent.TARGET" android:value="later" />
+            <meta-data android:name="com.techind.flutter_sharing_intent.SAVED_MESSAGE" android:value="Saved for later" />
         </activity>
         <!-- Don't delete the meta-data below.
              This is used by the Flutter tool to generate GeneratedPluginRegistrant.java -->

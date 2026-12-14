@@ -27,18 +27,30 @@ void main() {
       expect(file.type, SharedMediaType.IMAGE);
     });
 
-    test('unknown, negative or missing type becomes OTHER instead of throwing', () {
-      expect(SharedFile.fromJson({'value': 'x', 'type': 99}).type,
-          SharedMediaType.OTHER);
-      expect(SharedFile.fromJson({'value': 'x', 'type': -1}).type,
-          SharedMediaType.OTHER);
-      expect(SharedFile.fromJson({'value': 'x'}).type, SharedMediaType.OTHER);
-      expect(SharedFile.fromJson({'value': 'x', 'type': 'image'}).type,
-          SharedMediaType.OTHER);
-    });
+    test(
+      'unknown, negative or missing type becomes OTHER instead of throwing',
+      () {
+        expect(
+          SharedFile.fromJson({'value': 'x', 'type': 99}).type,
+          SharedMediaType.OTHER,
+        );
+        expect(
+          SharedFile.fromJson({'value': 'x', 'type': -1}).type,
+          SharedMediaType.OTHER,
+        );
+        expect(SharedFile.fromJson({'value': 'x'}).type, SharedMediaType.OTHER);
+        expect(
+          SharedFile.fromJson({'value': 'x', 'type': 'image'}).type,
+          SharedMediaType.OTHER,
+        );
+      },
+    );
 
     test('accepts a double duration', () {
-      expect(SharedFile.fromJson({'value': 'x', 'duration': 12.0}).duration, 12);
+      expect(
+        SharedFile.fromJson({'value': 'x', 'duration': 12.0}).duration,
+        12,
+      );
     });
 
     test('toMap round-trips through fromJson', () {

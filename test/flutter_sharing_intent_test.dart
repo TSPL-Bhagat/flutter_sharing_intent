@@ -22,6 +22,9 @@ class MockFlutterSharingIntentPlatform
   void reset() {}
 
   @override
+  void setLaunchArguments(List<String> arguments) {}
+
+  @override
   Stream<List<SharedFile>> getMediaStream() => Stream.value([]);
 
   @override
