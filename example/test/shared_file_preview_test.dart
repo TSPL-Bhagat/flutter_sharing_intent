@@ -67,7 +67,8 @@ void main() {
     final dir = Directory.systemTemp.createTempSync('fsi_contact_preview');
     addTearDown(() => dir.deleteSync(recursive: true));
     final vcf = File('${dir.path}/ada.vcf')
-      ..writeAsStringSync('BEGIN:VCARD\nVERSION:3.0\nFN:Ada Lovelace\nORG:Analytical Engines\n'
+      ..writeAsStringSync(
+          'BEGIN:VCARD\nVERSION:3.0\nFN:Ada Lovelace\nORG:Analytical Engines\n'
           'TEL;TYPE=CELL:+44 20 7946 0000\nEMAIL:ada@example.com\nEND:VCARD\n');
     // Real file I/O: it only completes outside the test's fake clock.
     await tester.runAsync(() async {
