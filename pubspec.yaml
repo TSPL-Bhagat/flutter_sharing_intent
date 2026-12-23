@@ -1,6 +1,6 @@
 name: flutter_sharing_intent
 description: A flutter plugin that allow flutter apps to receive photos, videos, text, urls, contacts or any other file types from another app (Android, iOS, web, desktop).
-version: 3.1.1
+version: 3.2.0
 homepage: https://github.com/TSPL-Bhagat/flutter_sharing_intent
 repository: https://github.com/TSPL-Bhagat/flutter_sharing_intent
 issue_tracker: https://github.com/TSPL-Bhagat/flutter_sharing_intent/issues

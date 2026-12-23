@@ -1,6 +1,15 @@
 # Changelog
 All notable changes to this project will be documented in this file.
 
+## 3.2.0
+**New**
+* `dart run flutter_sharing_intent:setup` now also creates the iOS Share Extension target: its Swift,
+  Info.plist and entitlements files, the App Groups capability on Runner and the extension, embedding it in
+  Runner (ahead of "Thin Binary"), and linking the plugin into it (Swift Package Manager, or the Podfile for
+  CocoaPods apps). The only manual step left is choosing a Team in Xcode. It is idempotent, keeps `.bak`
+  backups, supports `--dry-run`, and `--no-extension` / `--extension-name <name>`. It uses the Ruby
+  `xcodeproj` gem that CocoaPods installs; without it the script prints the manual steps as before.
+
 ## 3.1.1
 Fixes and additions from a full review of reported sharing issues and pull requests.
 
