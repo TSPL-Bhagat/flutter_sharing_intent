@@ -32,6 +32,8 @@ jobs:
           else
             echo "No test/ directory — skipping."
           fi
+      - name: pub.dev score (must be 160/160)
+        run: tool/pub_score.sh
 
   review:
     name: Multi-AI review

@@ -2,7 +2,14 @@
 
 # Format code with flutter format
 printf "\e[33;1m%s\e[0m\n" '>>>Running the Flutter formatter'
+before=$(git diff | shasum)
 dart fix --apply
 dart format .
+
+# The commit takes the staged version of a file, not the one that was just formatted.
+if [ "$before" != "$(git diff | shasum)" ]; then
+  printf "\e[31;1m%s\e[0m\n" '!!!The formatter changed files. Check them, "git add" them and commit again.'
+  exit 1
+fi
 
 exit 0

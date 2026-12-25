@@ -14,6 +14,7 @@ build/
 /synthesis_base.patch
 /bin/cache/
 /tool/
+/CLAUDE.md
 
 # The demo APK is not part of the package
 /dist/

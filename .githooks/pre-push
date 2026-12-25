@@ -15,3 +15,6 @@ if [ $? -ne 0 ]; then
   exit 1
 fi
 printf "\e[33;1m%s\e[0m\n" '<<<Finished running the Flutter analyzer' ""
+
+printf "\e[33;1m%s\e[0m\n" '>>>Checking the formatting for the pub.dev score' ""
+tool/pub_score.sh --quick || exit 1
