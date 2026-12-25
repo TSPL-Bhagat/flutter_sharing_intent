@@ -12,7 +12,10 @@ Group, then opens your app. The plugin ships the extension's code, so there is n
 
 New Flutter apps use **Swift Package Manager (SPM)**, not CocoaPods, so the steps below need no
 Podfile. If your app still uses CocoaPods, see [Using CocoaPods instead](#using-cocoapods-instead).
-Requires Flutter 3.41 or newer and iOS 13+ (Xcode 27 needs an iOS 15+ deployment target).
+Requires Flutter 3.38 or newer and iOS 13+ (Xcode 27 needs an iOS 15+ deployment target).
+
+Flutter uses SPM by default since 3.44. Flutter 3.38 to 3.43 uses CocoaPods unless you turned SPM on, and this
+plugin needs Flutter 3.41 or newer for SPM.
 
 #### 1. Create the Share Extension
 

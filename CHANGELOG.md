@@ -12,8 +12,11 @@ All notable changes to this project will be documented in this file.
 * `dart run flutter_sharing_intent:setup --undo` removes what the setup added (intent filter, `launchMode`,
   URL scheme, Share Extension target, App Group, Podfile entry) and keeps your other changes. Edited extension
   files are renamed to `<name>.bak`, not deleted, and an extension you made yourself is left alone.
+* Works with Flutter 3.38+ and Dart 3.10+ again (3.0.0 had raised this to Flutter 3.41 / Dart 3.11). On iOS and
+  macOS, Flutter 3.38 to 3.40 needs CocoaPods, which is their default; Swift Package Manager needs 3.41+.
 
 **Fixes**
+* Android: the build failed with `Could not find method kotlin()` on Flutter versions before 3.44.
 * `setup` exits with code 1 when a step fails; it always exited with 0, so scripts and CI could not tell.
 
 ## 3.1.1

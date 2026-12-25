@@ -59,7 +59,9 @@ dependencies:
   flutter_sharing_intent: ^3.2.0
 ```
 
-Requires Flutter 3.41+ and Dart 3.11+; iOS 13+ (Xcode 27 needs an app deployment target of 15+).
+Requires Flutter 3.38+ and Dart 3.10+; iOS 13+ (Xcode 27 needs an app deployment target of 15+).
+On an older Flutter (3.13 to 3.37), `flutter pub add flutter_sharing_intent` picks version 2.0.4, which does not
+have the newer features described here.
 
 ## Quick start
 

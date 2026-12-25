@@ -2,6 +2,11 @@ plugins {
     id 'com.android.library'
 }
 
+// Kotlin comes with AGP 9, and Flutter 3.44+ adds it to plugins. Older versions need it added here.
+if (extensions.findByName('kotlin') == null) {
+    pluginManager.apply('org.jetbrains.kotlin.android')
+}
+
 group = 'com.techind.flutter_sharing_intent'
 version = '1.0-SNAPSHOT'
 
