@@ -1,0 +1,91 @@
+# The files `dart run flutter_sharing_intent:setup` writes for the iOS Share Extension. Shared by
+# create_share_extension.rb (which writes them) and remove_share_extension.rb (`--undo`, which
+# compares against them, so files the user has edited are never deleted).
+
+APP_EXTENSION_TYPE = 'com.apple.product-type.app-extension'
+APP_GROUPS_KEY = 'com.apple.security.application-groups'
+
+# First line of the generated ShareViewController.swift: tells our extension from a hand-made one.
+CREATED_BY_SETUP = '// Created by `dart run flutter_sharing_intent:setup`.'
+
+def share_view_controller_source
+  <<~SWIFT
+    // Created by `dart run flutter_sharing_intent:setup`.
+    //
+    // If you get a `no such module 'flutter_sharing_intent'` error, go to Build Phases of your
+    // Runner target and move `Embed Foundation Extensions` above `Thin Binary`.
+
+    import flutter_sharing_intent
+
+    class ShareViewController: FSIShareViewController {
+
+        // Override this method to return false if you don't want to redirect
+        // to the host app automatically. Default is true.
+        // override func shouldAutoRedirect() -> Bool {
+        //     return false
+        // }
+
+    }
+  SWIFT
+end
+
+def share_extension_info_plist
+  <<~PLIST
+    <?xml version="1.0" encoding="UTF-8"?>
+    <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+    <plist version="1.0">
+    <dict>
+    	<key>CFBundleDevelopmentRegion</key>
+    	<string>$(DEVELOPMENT_LANGUAGE)</string>
+    	<key>CFBundleDisplayName</key>
+    	<string>$(PRODUCT_NAME)</string>
+    	<key>CFBundleExecutable</key>
+    	<string>$(EXECUTABLE_NAME)</string>
+    	<key>CFBundleIdentifier</key>
+    	<string>$(PRODUCT_BUNDLE_IDENTIFIER)</string>
+    	<key>CFBundleInfoDictionaryVersion</key>
+    	<string>6.0</string>
+    	<key>CFBundleName</key>
+    	<string>$(PRODUCT_NAME)</string>
+    	<key>CFBundlePackageType</key>
+    	<string>$(PRODUCT_BUNDLE_PACKAGE_TYPE)</string>
+    	<key>CFBundleShortVersionString</key>
+    	<string>$(FLUTTER_BUILD_NAME)</string>
+    	<key>CFBundleVersion</key>
+    	<string>$(FLUTTER_BUILD_NUMBER)</string>
+    	<key>NSExtension</key>
+    	<dict>
+    		<key>NSExtensionAttributes</key>
+    		<dict>
+    			<key>PHSupportedMediaTypes</key>
+    			<array>
+    				<string>Video</string>
+    				<string>Image</string>
+    			</array>
+    			<key>NSExtensionActivationRule</key>
+    			<dict>
+    				<key>NSExtensionActivationDictionaryVersion</key>
+    				<integer>2</integer>
+    				<key>NSExtensionActivationSupportsText</key>
+    				<true/>
+    				<key>NSExtensionActivationSupportsWebURLWithMaxCount</key>
+    				<integer>1</integer>
+    				<key>NSExtensionActivationSupportsImageWithMaxCount</key>
+    				<integer>20</integer>
+    				<key>NSExtensionActivationSupportsMovieWithMaxCount</key>
+    				<integer>10</integer>
+    				<key>NSExtensionActivationSupportsFileWithMaxCount</key>
+    				<integer>10</integer>
+    				<key>NSExtensionActivationSupportsPlainText</key>
+    				<true/>
+    			</dict>
+    		</dict>
+    		<key>NSExtensionPrincipalClass</key>
+    		<string>$(PRODUCT_MODULE_NAME).ShareViewController</string>
+    		<key>NSExtensionPointIdentifier</key>
+    		<string>com.apple.share-services</string>
+    	</dict>
+    </dict>
+    </plist>
+  PLIST
+end

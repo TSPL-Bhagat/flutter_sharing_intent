@@ -9,6 +9,12 @@ All notable changes to this project will be documented in this file.
   CocoaPods apps). The only manual step left is choosing a Team in Xcode. It is idempotent, keeps `.bak`
   backups, supports `--dry-run`, and `--no-extension` / `--extension-name <name>`. It uses the Ruby
   `xcodeproj` gem that CocoaPods installs; without it the script prints the manual steps as before.
+* `dart run flutter_sharing_intent:setup --undo` removes what the setup added (intent filter, `launchMode`,
+  URL scheme, Share Extension target, App Group, Podfile entry) and keeps your other changes. Edited extension
+  files are renamed to `<name>.bak`, not deleted, and an extension you made yourself is left alone.
+
+**Fixes**
+* `setup` exits with code 1 when a step fails; it always exited with 0, so scripts and CI could not tell.
 
 ## 3.1.1
 Fixes and additions from a full review of reported sharing issues and pull requests.

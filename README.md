@@ -82,6 +82,24 @@ extension, embedding it in Runner, and linking the plugin into it. Afterwards op
 * If your project already has a Share Extension, the script leaves it untouched.
 * An app that still uses CocoaPods also gets the extension added to its `Podfile`; run `cd ios && pod install`.
 
+<details>
+<summary><b>Undo the setup</b></summary>
+
+```sh
+dart run flutter_sharing_intent:setup --undo             # add --dry-run to only see what it would do
+```
+
+Run it **before** you remove the plugin from `pubspec.yaml`, then run `flutter clean` (Xcode otherwise keeps
+the old extension in `build/`), and `cd ios && pod install` if the app uses CocoaPods.
+
+* It removes only what the setup added: the intent filter, the URL scheme, the Share Extension target and its
+  App Group. Changes you made to those files since then are kept, and `launchMode` goes back to what it was.
+* If you edited the extension's files, the folder is renamed to `ShareExtension.bak` instead of deleted.
+* A Share Extension you made yourself, and an App Group you already had or use in another target, are left alone.
+* `--android`, `--ios` and `--no-extension` limit it, as for the setup.
+
+</details>
+
 Prefer to edit the files yourself? Follow the manual steps in the [Android](doc/android.md) and [iOS](doc/ios.md) guides.
 
 ## Usage

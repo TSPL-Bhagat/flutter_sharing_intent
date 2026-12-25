@@ -11,6 +11,8 @@
 #   4. embeds the extension into Runner, ahead of "Thin Binary" (avoids Xcode's build cycle)
 #   5. links the Flutter plugins into the extension (Swift Package Manager, or the Podfile)
 #
+# remove_share_extension.rb undoes all of this.
+#
 # Exit codes: 0 done or nothing to do, 1 error (nothing was written), 3 cannot run (the gem is missing).
 
 begin
@@ -20,6 +22,7 @@ rescue LoadError
   exit 3
 end
 require 'fileutils'
+require_relative 'share_extension_files'
 
 ios_dir = ARGV[0]
 name = (ARGV[1] || 'ShareExtension').strip
@@ -45,11 +48,10 @@ runner = project.targets.find { |t| t.name == 'Runner' }
 fail!('no target named "Runner" in the project') if runner.nil?
 
 # ---- Already set up? --------------------------------------------------------------------------
-extension_type = 'com.apple.product-type.app-extension'
-existing = project.targets.select { |t| t.product_type == extension_type }
+existing = project.targets.select { |t| t.product_type == APP_EXTENSION_TYPE }
 unless existing.empty?
   say "the project already has an app extension (#{existing.map(&:name).join(', ')}): nothing to create"
-  say 'to start over, remove that target in Xcode first'
+  say 'to start over, run the setup with --undo first (or remove a hand-made target in Xcode)'
   exit 0
 end
 extension_dir = File.join(ios_dir, name)
@@ -72,85 +74,6 @@ group_id = "group.#{bundle_id}"
 extension_bundle_id = "#{bundle_id}.#{name}"
 say "app bundle id #{bundle_id}, deployment target #{deployment}, team #{team || '(none yet)'}"
 say "App Group #{group_id}, extension bundle id #{extension_bundle_id}"
-
-# ---- Files ------------------------------------------------------------------------------------
-view_controller = <<~SWIFT
-  // Created by `dart run flutter_sharing_intent:setup`.
-  //
-  // If you get a `no such module 'flutter_sharing_intent'` error, go to Build Phases of your
-  // Runner target and move `Embed Foundation Extensions` above `Thin Binary`.
-
-  import flutter_sharing_intent
-
-  class ShareViewController: FSIShareViewController {
-
-      // Override this method to return false if you don't want to redirect
-      // to the host app automatically. Default is true.
-      // override func shouldAutoRedirect() -> Bool {
-      //     return false
-      // }
-
-  }
-SWIFT
-
-info_plist = <<~PLIST
-  <?xml version="1.0" encoding="UTF-8"?>
-  <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
-  <plist version="1.0">
-  <dict>
-  	<key>CFBundleDevelopmentRegion</key>
-  	<string>$(DEVELOPMENT_LANGUAGE)</string>
-  	<key>CFBundleDisplayName</key>
-  	<string>$(PRODUCT_NAME)</string>
-  	<key>CFBundleExecutable</key>
-  	<string>$(EXECUTABLE_NAME)</string>
-  	<key>CFBundleIdentifier</key>
-  	<string>$(PRODUCT_BUNDLE_IDENTIFIER)</string>
-  	<key>CFBundleInfoDictionaryVersion</key>
-  	<string>6.0</string>
-  	<key>CFBundleName</key>
-  	<string>$(PRODUCT_NAME)</string>
-  	<key>CFBundlePackageType</key>
-  	<string>$(PRODUCT_BUNDLE_PACKAGE_TYPE)</string>
-  	<key>CFBundleShortVersionString</key>
-  	<string>$(FLUTTER_BUILD_NAME)</string>
-  	<key>CFBundleVersion</key>
-  	<string>$(FLUTTER_BUILD_NUMBER)</string>
-  	<key>NSExtension</key>
-  	<dict>
-  		<key>NSExtensionAttributes</key>
-  		<dict>
-  			<key>PHSupportedMediaTypes</key>
-  			<array>
-  				<string>Video</string>
-  				<string>Image</string>
-  			</array>
-  			<key>NSExtensionActivationRule</key>
-  			<dict>
-  				<key>NSExtensionActivationDictionaryVersion</key>
-  				<integer>2</integer>
-  				<key>NSExtensionActivationSupportsText</key>
-  				<true/>
-  				<key>NSExtensionActivationSupportsWebURLWithMaxCount</key>
-  				<integer>1</integer>
-  				<key>NSExtensionActivationSupportsImageWithMaxCount</key>
-  				<integer>20</integer>
-  				<key>NSExtensionActivationSupportsMovieWithMaxCount</key>
-  				<integer>10</integer>
-  				<key>NSExtensionActivationSupportsFileWithMaxCount</key>
-  				<integer>10</integer>
-  				<key>NSExtensionActivationSupportsPlainText</key>
-  				<true/>
-  			</dict>
-  		</dict>
-  		<key>NSExtensionPrincipalClass</key>
-  		<string>$(PRODUCT_MODULE_NAME).ShareViewController</string>
-  		<key>NSExtensionPointIdentifier</key>
-  		<string>com.apple.share-services</string>
-  	</dict>
-  </dict>
-  </plist>
-PLIST
 
 # ---- Plan (dry run stops here) ----------------------------------------------------------------
 if dry_run
@@ -192,8 +115,8 @@ say "added target #{name}"
 
 # ---- 2. Files ---------------------------------------------------------------------------------
 FileUtils.mkdir_p(extension_dir)
-File.write(File.join(extension_dir, 'ShareViewController.swift'), view_controller)
-File.write(File.join(extension_dir, 'Info.plist'), info_plist)
+File.write(File.join(extension_dir, 'ShareViewController.swift'), share_view_controller_source)
+File.write(File.join(extension_dir, 'Info.plist'), share_extension_info_plist)
 group = project.main_group.new_group(name, name)
 source_ref = group.new_file('ShareViewController.swift')
 group.new_file('Info.plist')
@@ -203,7 +126,7 @@ say "wrote #{name}/ShareViewController.swift, Info.plist and #{name}.entitlement
 
 def write_entitlements(path, groups)
   data = File.exist?(path) ? Xcodeproj::Plist.read_from_path(path) : {}
-  data['com.apple.security.application-groups'] = ((data['com.apple.security.application-groups'] || []) + groups).uniq
+  data[APP_GROUPS_KEY] = ((data[APP_GROUPS_KEY] || []) + groups).uniq
   Xcodeproj::Plist.write_to_path(data, path)
 end
 
@@ -216,7 +139,13 @@ if runner_entitlements.nil?
   (runner_group || project.main_group).new_file('Runner.entitlements') unless project.files.any? { |f| f.path == 'Runner.entitlements' }
   runner.build_configurations.each { |c| c.build_settings['CODE_SIGN_ENTITLEMENTS'] = runner_entitlements }
 end
-write_entitlements(File.join(ios_dir, runner_entitlements), [group_id])
+runner_entitlements_path = File.join(ios_dir, runner_entitlements)
+# `--undo` relies on this: no backup means the setup created the file.
+if File.exist?(runner_entitlements_path) && !File.exist?("#{runner_entitlements_path}.bak")
+  FileUtils.cp(runner_entitlements_path, "#{runner_entitlements_path}.bak")
+  say "saved a backup: #{runner_entitlements_path}.bak"
+end
+write_entitlements(runner_entitlements_path, [group_id])
 say "App Groups capability (#{group_id}) on Runner (#{runner_entitlements}) and #{name}"
 
 # ---- 4. Embed ---------------------------------------------------------------------------------

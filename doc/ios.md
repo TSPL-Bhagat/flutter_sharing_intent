@@ -3,6 +3,7 @@
 [← Back to the README](../README.md)
 
 `dart run flutter_sharing_intent:setup` does steps 1 to 6 for you (see the [Quick start](../README.md#quick-start)). This page is the full reference and the manual route.
+To remove it again, run `dart run flutter_sharing_intent:setup --undo`.
 
 ## iOS setup
 

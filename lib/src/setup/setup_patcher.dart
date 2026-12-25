@@ -29,17 +29,22 @@ class PatchResult {
 
 const String _androidMarker = 'flutter_sharing_intent';
 
+final _launchModeAttribute = RegExp(r'android:launchMode\s*=\s*"([^"]*)"');
+
+/// The `<activity>` with the MAIN action. Activities never nest, so a non-greedy match finds each one.
+RegExpMatch? _launcherActivity(String xml) =>
+    RegExp(r'<activity\b[\s\S]*?</activity>')
+        .allMatches(xml)
+        .where((m) => m.group(0)!.contains('android.intent.action.MAIN'))
+        .firstOrNull;
+
 /// Adds the share intent filter to the launcher activity of an
 /// `AndroidManifest.xml` and makes sure its `launchMode` is `singleTask`.
 PatchResult patchAndroidManifest(String xml) {
   final nl = xml.contains('\r\n') ? '\r\n' : '\n';
   final notes = <String>[];
 
-  // Activities never nest, so a non-greedy match finds each one.
-  final activity = RegExp(r'<activity\b[\s\S]*?</activity>')
-      .allMatches(xml)
-      .where((m) => m.group(0)!.contains('android.intent.action.MAIN'))
-      .firstOrNull;
+  final activity = _launcherActivity(xml);
   if (activity == null) {
     return PatchResult(xml, [
       'Could not find the launcher activity (the one with the MAIN action).',
@@ -52,9 +57,7 @@ PatchResult patchAndroidManifest(String xml) {
   // --- launchMode -----------------------------------------------------------
   final openTagEnd = block.indexOf('>');
   var openTag = block.substring(0, openTagEnd);
-  final launchMode = RegExp(
-    r'android:launchMode\s*=\s*"([^"]*)"',
-  ).firstMatch(openTag);
+  final launchMode = _launchModeAttribute.firstMatch(openTag);
   if (launchMode == null) {
     openTag = openTag.replaceFirst(
       '<activity',
@@ -114,6 +117,96 @@ PatchResult patchAndroidManifest(String xml) {
     notes,
     changed: true,
   );
+}
+
+/// Undoes [patchAndroidManifest]: removes the intent filter that follows the
+/// setup's comment (also when its types were edited since) and puts back the
+/// `launchMode` found in [backup], the copy of the manifest made by the setup.
+PatchResult unpatchAndroidManifest(String xml, {String? backup}) {
+  final notes = <String>[];
+  var content = xml;
+  var ok = true;
+
+  final filter = RegExp(
+    '[ \\t]*<!-- $_androidMarker: receive shared text(?:(?!-->)[\\s\\S])*-->'
+    r'\s*<intent-filter\b(?:(?!</intent-filter>)[\s\S])*</intent-filter>[ \t]*(?:\r?\n)?',
+  ).firstMatch(xml);
+  // Actions the setup did not write mean the filter now does something else as well.
+  final otherAction = filter == null
+      ? null
+      : RegExp(r'<action\s+android:name\s*=\s*"([^"]*)"')
+            .allMatches(filter.group(0)!)
+            .map((m) => m.group(1)!)
+            .where(
+              (a) =>
+                  a != 'android.intent.action.SEND' &&
+                  a != 'android.intent.action.SEND_MULTIPLE',
+            )
+            .firstOrNull;
+  if (otherAction != null) {
+    notes.add(
+      'The sharing intent filter was edited and also handles $otherAction; remove it by hand.',
+    );
+    ok = false;
+  } else if (filter != null) {
+    content = content.replaceRange(filter.start, filter.end, '');
+    notes.add('Removed the SEND / SEND_MULTIPLE intent filter.');
+  } else if (xml.contains('android.intent.action.SEND"')) {
+    notes.add('Left the SEND intent filter: it was not added by this setup.');
+  } else {
+    notes.add('There is no sharing intent filter to remove.');
+  }
+
+  // --- launchMode -----------------------------------------------------------
+  // The setup changed it only together with the filter, or on its own when the
+  // app already had a SEND filter (which the backup then shows).
+  final setupRan =
+      content != xml ||
+      (backup != null && backup.contains('android.intent.action.SEND"'));
+  final activity = _launcherActivity(content);
+  if (ok && setupRan && activity != null) {
+    final block = activity.group(0)!;
+    final openTag = block.substring(0, block.indexOf('>'));
+    final current = _launchModeAttribute.firstMatch(openTag);
+    final before = backup == null ? null : _launcherActivity(backup)?.group(0)!;
+    if (current?.group(1) == 'singleTask') {
+      if (before == null) {
+        notes.add(
+          'Left android:launchMode="singleTask": there is no backup that says what it was before.',
+        );
+      } else {
+        final old = _launchModeAttribute.firstMatch(
+          before.substring(0, before.indexOf('>')),
+        );
+        if (old == null) {
+          content = content.replaceRange(
+            activity.start,
+            activity.start + openTag.length,
+            openTag.replaceFirst(
+              RegExp(r'\s+android:launchMode\s*=\s*"singleTask"'),
+              '',
+            ),
+          );
+          notes.add('Removed android:launchMode from the launcher activity.');
+        } else if (old.group(1) != 'singleTask') {
+          content = content.replaceRange(
+            activity.start + current!.start,
+            activity.start + current.end,
+            old.group(0)!,
+          );
+          notes.add('Changed android:launchMode back to "${old.group(1)}".');
+        }
+      }
+    }
+  }
+
+  if (content.contains('com.techind.flutter_sharing_intent')) {
+    notes.add(
+      'The manifest still mentions com.techind.flutter_sharing_intent (a share target or an option '
+      'you added); remove that by hand before removing the plugin.',
+    );
+  }
+  return PatchResult(content, notes, changed: content != xml, ok: ok);
 }
 
 const String _iosScheme = 'SharingMedia-\$(PRODUCT_BUNDLE_IDENTIFIER)';
@@ -206,5 +299,37 @@ PatchResult patchIosInfoPlist(String plist) {
   final text = insertAt == lineStart ? '$block$nl' : '$nl$block$nl';
   return PatchResult(plist.replaceRange(insertAt, insertAt, text), [
     'Added the SharingMedia URL scheme (CFBundleURLTypes).',
+  ], changed: true);
+}
+
+/// Undoes [patchIosInfoPlist]: removes the `SharingMedia-…` URL type, and
+/// `CFBundleURLTypes` itself when nothing else is left in it.
+PatchResult unpatchIosInfoPlist(String plist) {
+  if (!plist.contains('SharingMedia-')) {
+    return PatchResult(plist, [
+      'The SharingMedia URL scheme is not registered: nothing to remove.',
+    ]);
+  }
+  final urlType = RegExp(
+    r'(?:\r?\n)?[ \t]*<dict>\s*<key>CFBundleTypeRole</key>\s*<string>Editor</string>'
+    r'\s*<key>CFBundleURLSchemes</key>\s*<array>\s*<string>'
+    '${RegExp.escape(_iosScheme)}'
+    r'</string>\s*</array>\s*</dict>',
+  ).firstMatch(plist);
+  if (urlType == null) {
+    return PatchResult(plist, [
+      'The SharingMedia URL type was edited; remove it from CFBundleURLTypes by hand.',
+    ], ok: false);
+  }
+  final content = plist
+      .replaceRange(urlType.start, urlType.end, '')
+      .replaceFirst(
+        RegExp(
+          r'[ \t]*<key>CFBundleURLTypes</key>\s*<array>\s*</array>[ \t]*(?:\r?\n)?',
+        ),
+        '',
+      );
+  return PatchResult(content, [
+    'Removed the SharingMedia URL scheme.',
   ], changed: true);
 }

@@ -167,4 +167,149 @@ void main() {
       expect(r.changed, isFalse);
     });
   });
+
+  group('unpatchAndroidManifest', () {
+    PatchResult undo(String xml, {String? backup = _defaultManifest}) =>
+        unpatchAndroidManifest(xml, backup: backup);
+    final patched = patchAndroidManifest(_defaultManifest).content;
+
+    test('gives back exactly the original file', () {
+      final r = undo(patched);
+      expect(r.ok, isTrue);
+      expect(r.changed, isTrue);
+      expect(r.content, _defaultManifest);
+    });
+
+    test('gives back the original with CRLF line endings', () {
+      final original = _defaultManifest.replaceAll('\n', '\r\n');
+      final r = undo(patchAndroidManifest(original).content, backup: original);
+      expect(r.content, original);
+    });
+
+    test('removes a launchMode the setup had added', () {
+      final original = _defaultManifest.replaceAll(
+        '            android:launchMode="singleTop"\n',
+        '',
+      );
+      final r = undo(patchAndroidManifest(original).content, backup: original);
+      expect(r.content, original);
+    });
+
+    test(
+      'removes the filter when its types were edited, keeps other edits',
+      () {
+        final edited = patched
+            .replaceFirst('"*/*"', '"image/*"')
+            .replaceFirst('android:label="demo"', 'android:label="Edited"');
+        final r = undo(edited);
+        expect(r.content, _defaultManifest.replaceFirst('"demo"', '"Edited"'));
+      },
+    );
+
+    test(
+      'leaves a filter that got other actions and asks for a manual edit',
+      () {
+        final edited = patched.replaceFirst(
+          '<action android:name="android.intent.action.SEND" />',
+          '<action android:name="android.intent.action.SEND" />\n'
+              '<action android:name="android.intent.action.VIEW" />',
+        );
+        final r = undo(edited);
+        expect(r.ok, isFalse);
+        expect(r.changed, isFalse);
+        expect(r.notes.join(), contains('android.intent.action.VIEW'));
+      },
+    );
+
+    test('leaves a SEND filter that is not from the setup', () {
+      final own = patched.replaceFirst(
+        'flutter_sharing_intent: receive shared',
+        'mine:',
+      );
+      final r = undo(own);
+      expect(r.changed, isFalse);
+      expect(r.notes.join(), contains('not added by this setup'));
+    });
+
+    test('restores launchMode when the setup changed nothing else', () {
+      final original = _defaultManifest.replaceFirst('</activity>', '''
+            <intent-filter>
+                <action android:name="android.intent.action.SEND" />
+            </intent-filter>
+        </activity>''');
+      final r = undo(patchAndroidManifest(original).content, backup: original);
+      expect(r.content, original);
+    });
+
+    test('keeps singleTask and says so when there is no backup', () {
+      final r = undo(patched, backup: null);
+      expect(r.content, contains('singleTask'));
+      expect(r.content, isNot(contains('android.intent.action.SEND')));
+      expect(r.notes.join(), contains('no backup'));
+    });
+
+    test('changes nothing the second time', () {
+      expect(undo(_defaultManifest).changed, isFalse);
+    });
+
+    test('points out share targets the user added', () {
+      final r = undo(
+        patched.replaceFirst(
+          '</application>',
+          '<activity android:name="com.techind.flutter_sharing_intent.SilentShareActivity"/></application>',
+        ),
+      );
+      expect(r.notes.join(), contains('remove that by hand'));
+    });
+  });
+
+  group('unpatchIosInfoPlist', () {
+    test('gives back exactly the original file', () {
+      final r = unpatchIosInfoPlist(patchIosInfoPlist(_defaultPlist).content);
+      expect(r.ok, isTrue);
+      expect(r.content, _defaultPlist);
+    });
+
+    test('gives back the original with CRLF line endings', () {
+      final original = _defaultPlist.replaceAll('\n', '\r\n');
+      final r = unpatchIosInfoPlist(patchIosInfoPlist(original).content);
+      expect(r.content, original);
+    });
+
+    test('keeps the URL types of the app', () {
+      const original = '''
+<plist version="1.0">
+<dict>
+    <key>CFBundleURLTypes</key>
+    <array>
+        <dict>
+            <key>CFBundleTypeRole</key>
+            <string>Editor</string>
+            <key>CFBundleURLSchemes</key>
+            <array>
+                <string>myapp</string>
+            </array>
+        </dict>
+    </array>
+</dict>
+</plist>
+''';
+      final r = unpatchIosInfoPlist(patchIosInfoPlist(original).content);
+      expect(r.content, original);
+    });
+
+    test('leaves an edited URL type and asks for a manual edit', () {
+      final edited = patchIosInfoPlist(_defaultPlist).content.replaceFirst(
+        RegExp(r'<string>SharingMedia-'),
+        '<string>other</string><string>SharingMedia-',
+      );
+      final r = unpatchIosInfoPlist(edited);
+      expect(r.ok, isFalse);
+      expect(r.changed, isFalse);
+    });
+
+    test('changes nothing the second time', () {
+      expect(unpatchIosInfoPlist(_defaultPlist).changed, isFalse);
+    });
+  });
 }
